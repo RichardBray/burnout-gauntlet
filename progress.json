@@ -1,5 +1,5 @@
 {
-  "generated": "2026-08-07T12:39:51.111Z",
+  "generated": "2026-08-07T14:07:09.045Z",
   "waves": [
     "wave-k",
     "wave-l",
@@ -18,32 +18,44 @@
       "goal": "holds 60 fps at 1280x720 real pixels",
       "rounds": 4,
       "verdict": "judged, call not stated",
-      "waves": "s* s s* s s* s s* s",
-      "building": false,
+      "waves": "s* s s* s s* s s* s s*",
+      "building": true,
       "metrics": [
         {
-          "k": "cruise",
-          "v": "15.90 ms p50, 58.4 delivered fps, 25.1% of frames over 16.7 ms at 1280x720 ratio 1 dpr 1 - UNCHANGED, still NOT sustained"
+          "k": "ran alone",
+          "v": "yes, 0 peer chromium/playwright at every measurement section"
         },
         {
-          "k": "THE HUD IS NOT A COMPOSITING COST",
-          "v": "a full-screen 2-D canvas layer that is not redrawn costs 0.00 ms (13.40 vs 13.40 with no HUD, cruise)"
+          "k": "cruise p50",
+          "v": "9.80 ms med / 9.70 best @ 1280x720 ratio 1 dpr 1 resScale 1 (96.8 fps, 3.3% over 16.7)"
         },
         {
-          "k": "the HUD's whole cost is its REDRAW",
-          "v": "2.50 ms on cruise (15.90 -> 13.40 with draw stopped) and 2.20 in the city (20.40 -> 18.20)"
+          "k": "corner p50",
+          "v": "10.60 ms med @ 1280x720 ratio 1 (84.5 fps delivered, 8.2% over 16.7)"
         },
         {
-          "k": "in-frame composite is LOSSLESS",
-          "v": "hud-overlay maxDiff 1, 0.0000% of px over 2/255, read at 3x on type and blur"
+          "k": "city p50",
+          "v": "12.90 ms med @ 1280x720 ratio 1 (74.5 fps delivered, 3.6% over 16.7)"
         },
         {
-          "k": "visual gate",
-          "v": "7 presets BEFORE vs AFTER default all at or inside a noise floor I measured first (hud-overlay 2 against its own floor of 2)"
+          "k": "boost p50",
+          "v": "14.20 ms med @ 1280x720 ratio 1 (69.0 fps delivered, 8.1% over 16.7)"
         },
         {
-          "k": "behaviour",
-          "v": "resize, res slider while paused (D1), scene change and crash all match the DOM control on screen; 11 boot configurations, 0 errors"
+          "k": "night-wet p50",
+          "v": "17.90 ms med @ 1280x720 ratio 1 (47.8 fps, 61.9% over 16.7) - THE ONLY CELL THAT MISSES"
+        },
+        {
+          "k": "HUD floor re-taken at HEAD",
+          "v": "8.80 ms hud-cheapdraw (was 13.50 in round 4) - whole HUD redraw now 1.90 ms"
+        },
+        {
+          "k": "P5 glyph-metrics cache",
+          "v": "REVERTED, 0.000 ms best-of-rounds; 129 of 130 measureText/frame removed for nothing"
+        },
+        {
+          "k": "inherited edit",
+          "v": "FATAL (duplicate `function advance`), NaN'd the HUD, `#hudcache=0` could not kill it"
         }
       ],
       "metricsFrom": "wave s builder"
