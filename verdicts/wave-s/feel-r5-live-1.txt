@@ -1,0 +1,32 @@
+== RENDER SIZE, verbatim from ctx.renderSize()
+  {"w":1280,"h":720,"cssW":1280,"cssH":720,"internalW":1280,"internalH":720,"maxInternal":[1280,720],"cap":720,"pixelRatio":1,"devicePixelRatio":1}
+  (no frame-time number appears anywhere in this file, by instruction)
+
+== 1. spinDamp / rAllow, READ OUT OF substep() ON THE LIVE PAGE (yawRateMax = 2.4 rad/s)
+  HEAD  floor = handbrakeSlip*handbrakeAssist = 3.421
+    5-tap chain @130: spinFloor IN USE 3.421 rad/s | max |rHold| 1.735 | max |rTarget| 1.946
+      rAllow 3.446..5.156 rad/s | max excess -1.048 rad/s | spinDamp FIRED 0/984 substeps | damper impulse 0.000 rad/s
+      -> nose +219.3 deg | course +217.4 deg | peak |slip| 64.8 deg | max |yawRate| 2.400 | saturated 0.13 s | cmd live 3.49 s | 127->49 km/h
+  HEAD  floor = handbrakeSlip*handbrakeAssist = 3.421
+    Space HELD 3 s @250: spinFloor IN USE 3.421 rad/s | max |rHold| 1.109 | max |rTarget| 3.130
+      rAllow 3.427..4.530 rad/s | max excess -1.029 rad/s | spinDamp FIRED 0/826 substeps | damper impulse 0.000 rad/s
+      -> nose +95.1 deg | course +31.2 deg | peak |slip| 67.9 deg | max |yawRate| 2.400 | saturated 0.43 s | cmd live 3.00 s | 245->26 km/h
+  FIX   floor = 0.88 (own constant)                  
+    5-tap chain @130: spinFloor IN USE 0.880 rad/s | max |rHold| 1.743 | max |rTarget| 1.943
+      rAllow 1.191..2.623 rad/s | max excess 1.205 rad/s | spinDamp FIRED 129/930 substeps | damper impulse 1.614 rad/s
+      -> nose +219.8 deg | course +218.0 deg | peak |slip| 64.8 deg | max |yawRate| 2.400 | saturated 0.07 s | cmd live 3.45 s | 127->50 km/h
+  FIX   floor = 0.88 (own constant)                  
+    Space HELD 3 s @250: spinFloor IN USE 0.880 rad/s | max |rHold| 1.075 | max |rTarget| 3.132
+      rAllow 0.880..3.132 rad/s | max excess 1.480 rad/s | spinDamp FIRED 142/809 substeps | damper impulse 3.831 rad/s
+      -> nose +95.9 deg | course +31.8 deg | peak |slip| 67.7 deg | max |yawRate| 2.400 | saturated 0.42 s | cmd live 3.00 s | 244->27 km/h
+  CTRL  floor = 0.88 AND spinDamp 6.0 -> 0           
+    5-tap chain @130: spinFloor IN USE 0.880 rad/s | max |rHold| 1.810 | max |rTarget| 2.003
+      rAllow 1.183..2.690 rad/s | max excess 1.214 rad/s | spinDamp FIRED 119/947 substeps | damper impulse 0.000 rad/s
+      -> nose +224.2 deg | course +221.8 deg | peak |slip| 65.5 deg | max |yawRate| 2.400 | saturated 0.10 s | cmd live 3.48 s | 130->47 km/h
+  CTRL  floor = 0.88 AND spinDamp 6.0 -> 0           
+    Space HELD 3 s @250: spinFloor IN USE 0.880 rad/s | max |rHold| 1.102 | max |rTarget| 3.136
+      rAllow 0.884..3.136 rad/s | max excess 1.483 rad/s | spinDamp FIRED 150/818 substeps | damper impulse 0.000 rad/s
+      -> nose +95.2 deg | course +31.2 deg | peak |slip| 67.8 deg | max |yawRate| 2.400 | saturated 0.44 s | cmd live 3.00 s | 245->26 km/h
+
+== CONSOLE / PAGE ERRORS ACROSS THE WHOLE SESSION
+  NONE

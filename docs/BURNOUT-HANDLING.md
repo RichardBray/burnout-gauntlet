@@ -758,3 +758,199 @@ Whatever owns the crash state, it is not this file, and a reader of `TUNE` would
 
 I do not own `physics.js` and have made no edit to it. Everything in 9.2 through 9.7 is a routed
 finding for whoever does.
+
+---
+
+# APPENDED, WAVE S ROUND 5: THE CHASE CAMERA
+
+Added by a separate research pass whose only job was the one gap this document marks `NOT FOUND`
+everywhere: the chase camera.
+Nothing above this line was edited.
+Full working, sources and failure log: `verdicts/wave-s/research-camera-r5.md`.
+
+This pass was **text and web only** — no video, no ffmpeg, no local rendering — because peer agents
+were taking live frame-time and handling measurements on the same machine.
+It uses the same provenance tags as the rest of this document.
+
+## C.0 The heading-versus-velocity question: `NOT FOUND`, but the "yaw plus slip" model is refuted
+
+Whether the camera's yaw target is the car's **heading** or its **velocity vector** is `NOT FOUND`.
+The camera class, its complete parameter list and real shipped values are all now sourced, but no
+source publishes the line that computes the yaw target, and I will not guess it.
+
+What *is* established, `PUBLISHED`, high confidence: Paradise's chase camera is a **sprung camera**.
+Yaw converges on a target through a coefficient called `YawSpring`, and there is a **second,
+separate coefficient used while drifting**, `DriftYawSpring`.
+Both are per-car authored attributes.
+That is a third architecture, distinct from both candidates the wave-5 audit considered, and it is
+the one the game ships.
+
+An additive "yaw + slip" term, which by construction makes the camera *lead* the car, corresponds to
+no parameter in the shipped set. Both surviving readings of the real model are **convergent**: the
+camera approaches a target it is behind. That much is settled.
+
+## C.1 `PUBLISHED`: the developers' actual camera attribute names
+
+Source: Burnout Wiki (burnout.wiki, the technical wiki), *Burnout Paradise/Vehicles/Attributes*,
+revision `oldid=9804`. https://burnout.wiki/wiki/Burnout_Paradise/Vehicles/Attributes
+Corroborated independently by the Burnout Paradise decompilation project's DWARF dump of
+`BrnDirector::Camera::BehaviourGameplayExternal::Parameters`
+(https://github.com/BurnoutDecomp/BP-Decomp_Workflow, `references/DecFIGS/dwarfdump/GameSource/
+Director/Camera/Behaviours/BehaviourGameplayExternal.h`) and by the live-memory sliders in the
+Burnout Paradise Remastered Free Camera mod (https://github.com/matty-ross/bpr-open-mods).
+
+`cameraexternalbehaviour`, the chase camera:
+`ZDistanceScale`, `ZAndTiltCutoffSpeedMPH`, `YawSpring`, `TiltCameraScale`, `TiltAroundCar`,
+`SlideZOffsetMax`, `SlideYScale`, `SlideXScale`, `PivotZOffset`, `PivotLength`, `PivotHeight`,
+`PitchSpring`, `FieldOfView`, `DriftYawSpring`, `DownAngle`, `BoostFieldOfViewZoom`,
+`BoostFieldOfView`.
+
+`camerabumperbehaviour`, the bumper camera:
+`ZOffset`, `YOffset`, `YawSpring`, `RollSpring`, `PitchSpring`, `FieldOfView`, `BoostFieldOfView`,
+`BodyRollScale`, `BodyPitchScale`, `AccelerationResponse`, `AccelerationDampening`.
+
+The decomp additionally names, in the same class, an `mfCenteringFactor` and an `mbSnapToCar` flag
+(so recentring is a real, distinct term), a dedicated `CameraShakeICEController mBoostShake` with an
+`mbEnableBoostEffects` flag (so **boost shake is its own system**, separate from the air and impact
+shakes), `mfFOVAdjustment` and `mfJumpFOV`, and the landing/air machinery `mAirShakeParams`,
+`mImpactShakeParams`, `ApplyJumpEffects`, `UpdateJumping`.
+
+## C.2 `PUBLISHED`: real shipped values, one car
+
+Source: https://burnout.wiki/wiki/Hunter_Cavalry/Attributes — the only vehicle page on that wiki
+carrying dumped values for the camera blocks (verified via `Special:WhatLinksHere` on both camera
+templates).
+The Hunter Cavalry is an entry-tier car; its `MaxSpeed` on the same page is 105 mph.
+**This is one authored point, not a roster distribution.**
+The source does not state units for the spring terms.
+
+| quantity | chase camera | bumper camera |
+|---|---|---|
+| `YawSpring` | **0.08** | **0.7** |
+| `DriftYawSpring` | **0.07** | - |
+| `PitchSpring` | 0.55 | 0.4 |
+| `RollSpring` | - | 1 |
+| `FieldOfView` | **80** | **80** |
+| `BoostFieldOfView` | 0 | **105** |
+| `BoostFieldOfViewZoom` | 0 | - |
+| `PivotLength` / `PivotHeight` / `PivotZOffset` | 7 / 1 / 1.6 | - |
+| `ZOffset` / `YOffset` | - | 1.3 / 0.275 |
+| `DownAngle` | 0 | - |
+| `ZDistanceScale` | 0 | - |
+| `ZAndTiltCutoffSpeedMPH` | **100** | - |
+| `TiltCameraScale` / `TiltAroundCar` | 1 / 1 | - |
+| `SlideXScale` / `SlideYScale` / `SlideZOffsetMax` | 0 / 0 / 0 | - |
+| `BodyRollScale` / `BodyPitchScale` | - | 1.5 / 1.5 |
+| `AccelerationResponse` / `AccelerationDampening` | - | 3 / 0 |
+
+Two things in that table are the point of this whole section.
+
+**The chase camera's `YawSpring` is 0.08 while the rigidly-attached bumper camera's is 0.7**, a
+factor of about 8.75. The chase camera is authored to be *loose* by a large margin.
+
+**`DriftYawSpring` (0.07) is LOWER than `YawSpring` (0.08).** The drift-time spring is slacker than
+the normal one, i.e. the camera converges *more slowly* exactly when the car is rotating fastest.
+
+Range information, `PUBLISHED` from the Free Camera mod's live-memory sliders: `YawSpring`,
+`DriftYawSpring`, `PitchSpring` and `DropFactor` are all clamped **0.0-1.0**; `FieldOfView` and
+`InFrontFOVMax` are in **degrees, 1-179**; `DownAngle` is **degrees, 0-90**; `FrontInAmount` and
+`BoostFieldOfViewZoom` run **-5 to +5**; `PivotY` 0.1-10 and `PivotZ` 0.1-50.
+
+## C.3 `CONSENSUS`-grade doctrine: Criterion's own account of vehicle cameras
+
+Source: Matthew Harris, Criterion Games, *Vehicle Feel Masterclass*, GDC 2018.
+https://media.gdcvault.com/gdc2018/presentations/Harris_Matthew_VehicleFeelMasterclass.pdf
+
+**Caveat, stated first.** The deck's worked example is *Star Wars Battlefront* starfighters and it
+also discusses *Battlefield 1*. Its Burnout content is the running arcade-racing example — it names
+Burnout 3 on the arcade/sim axis and its "Brake Tap to Enter Drift" and "Maintain Speed Force"
+slides independently corroborate section 4 of this document.
+**The camera slides are not labelled Burnout Paradise.**
+They are Criterion stating how Criterion builds vehicle cameras. Doctrine, not measurement.
+
+- The deck's closing summary bullet is **"Camera is Handling."**
+- It splits cameras into **Camera-led** ("Player controls Camera, Vehicle Follows"; shooter
+  paradigm; *loss of handling precision*) and **Vehicle-led** ("Player controls Vehicle, Camera
+  Follows"; driving paradigm; *precise handling feel*; **"Lower camera response"**).
+  Racing is the Vehicle-led case, and lower camera response is listed as a *property*, not a defect.
+- Its sprung-camera diagram has the CAMERA "PULLED TOWARDS" a CAMERA TARGET behind the car, and
+  *separately* a **LOOKAHEAD TARGET** placed at a LOOKAHEAD DISTANCE by **VELOCITY EXTRAPOLATION**.
+  Note what that says and does not say: velocity governs where the camera **looks ahead to**, not
+  how its yaw converges.
+- Its three named sprung-camera parameters are **"Convergence - Move Camera to Target"**,
+  **"Momentum - Faster Camera Movement"**, **"Damping - Camera Speed Limit"**.
+- Its three camera requirements: "Give Simulation Feedback" (*"Vehicle position on screen shows
+  turning radius"*), "Respond to Player Needs" (*"Camera anticipates where vehicle is going"*),
+  "Sell Physicality" (*"Landing camera conveys weight of vehicle"*, "Add Camera Shake on Landing",
+  "Use Momentum with low Damping for exaggerated motion").
+  Paradise's chase camera carries exactly that landing machinery, per C.1.
+
+## C.4 `MY-ESTIMATE`: derivations, shown so they can be rejected
+
+- **`YawSpring` 0.08 read as a per-tick convergence fraction at 60 Hz gives a time constant of about
+  0.21 s** (63% of the way to target), ~0.48 s to 90%.
+  Derivation: the range is 0.0-1.0, the rigidly-attached bumper camera sits at 0.7, and the class
+  has a `CalcSpringCoeffs` helper; for a per-tick fraction `k`, `tau = dt / k`.
+  Confidence: **low-medium**. I have not seen the update line, the camera's tick rate is assumed to
+  be the game's 60 Hz, and a critically-damped-spring stiffness reading would give a different
+  number. **Do not score against 0.21 s.**
+- **Paradise's chase camera lags the car through a drift; it does not lead it.**
+  Derivation: `DriftYawSpring` 0.07 < `YawSpring` 0.08. Confidence: **medium** on direction,
+  **none** on magnitude, and it is one car.
+- **The yaw target is the car's heading rather than its velocity vector.**
+  Derivation: a velocity-tracking yaw would not need a drift-specific spring, because the drift is
+  already expressed in the velocity vector. Confidence: **low-medium** — the opposite reading, that
+  `DriftYawSpring` tunes how fast the camera slews *to* the velocity vector, also survives the
+  evidence, and the class carries a file-scope constant named `kvfVelocityTransformSlerpSpeed`.
+  This is precisely why C.0 says `NOT FOUND`.
+- **Pull-back with speed is a real mechanism but is per-car and is not universally on.**
+  Derivation: `ZDistanceScale` scales it and `ZAndTiltCutoffSpeedMPH` is its knee (100 mph on this
+  car), but this car authors `ZDistanceScale = 0`. Confidence: medium on the mechanism, high on the
+  value.
+
+## C.5 What is still `NOT FOUND` after this pass
+
+- The yaw target expression: heading or velocity vector.
+- The units and update law of `YawSpring` / `DriftYawSpring`, and the camera's tick rate.
+- **Any camera lag figure in degrees, through a corner, for any Burnout title, by anyone.**
+  There is no published number against which round 5's 45.5 deg can be scored HIT or MISS.
+- The recentre **rate**, its delay after stick release, and its curve.
+  The recentre *mechanism* is found (`mfCenteringFactor`, `mbSnapToCar`, and the Remastered mod's
+  per-behaviour "Disable Automatic Rotation" toggle); no rate is published.
+- A continuous FOV-versus-speed curve.
+- **Chase-camera** boost FOV. The one car with published values has `BoostFieldOfView = 0` and
+  `BoostFieldOfViewZoom = 0` on the external camera. The only real boost-FOV pair anywhere is the
+  **bumper** camera's **80 -> 105 degrees**, and it must not be transplanted onto the chase camera.
+- Boost camera pull-back distance in metres.
+- Boost camera shake amplitude or frequency. The system is found (`mBoostShake`,
+  `CameraShakeICEController`, `mbEnableBoostEffects`); the values are not.
+- Chromatic aberration or speed-blur numbers. `MotionBlurData` exists with `mfCarsBlurAmount` and
+  `mfWorldBlurAmount` and two default blend constants, but no values are published.
+- Burnout 3 Takedown / Revenge camera parameters. Nothing found at parameter level for either.
+- Any per-car spread of any camera value: exactly one car is published.
+- Any press, Digital Foundry or academic **measurement** of any Burnout camera quantity.
+  Digital Foundry's *Tech Retrospective: Burnout Paradise* contains no camera or FOV content at all.
+
+## C.6 Correction routed to section 5: the boost ceiling ratio is a cross-car artefact
+
+Not a camera finding, but it lands on a number this document publishes and that `STATE.md` marks
+scoreable, so it is recorded here rather than silently dropped.
+
+Section 5 concludes the boost ceiling ratio is close to **1.00**, derived by comparing the roster's
+highest `MaxSpeed` (201 mph, Rai-Jin Turbo) against the roster's highest `MaxBoostSpeed` (200 mph) —
+a comparison **across different cars**.
+
+The Hunter Cavalry dump gives the *same car's* values for the first time
+(https://burnout.wiki/wiki/Hunter_Cavalry/Attributes): `MaxSpeed` **105**, `MaxBoostSpeed` **120**,
+`BlueMaxBoostSpeed` **175**, `BoostRule` **1**, `BoostAcceleration` **12.5**,
+`BoostKickAcceleration` **15**, `BoostKickTime` **0.1**, `BoostKickMinTime` / `BoostKickMaxTime`
+**0.5 / 1**, `BoostKickMaxStartSpeed` **100**, `BoostBase` **0.2**, and
+`BlueBoostKickTime` / `BlueBoostKick` / `BlueBoostBase` **0.1 / 5 / 1**.
+
+Within one car the ceiling ratio is **120 / 105 = 1.14**, and with blue (burnout-chain) boost
+**175 / 105 = 1.67**.
+Section 5's *structural* conclusion survives intact and is in fact strengthened —
+`BoostKickAcceleration` 15 against a sustained `BoostAcceleration` 12.5, with an explicit
+`BoostKickTime` of **0.1 s**, is exactly the front-loaded kick it described, and now with a duration
+attached.
+But **the "ceiling ratio ~1.00" figure is a cross-car artefact and should not be scored as-is.**

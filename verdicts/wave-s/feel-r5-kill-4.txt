@@ -1,0 +1,6 @@
+
+== 4. WHAT THE CHAIN ACTUALLY COMMANDS (for the rule-5 comment corrections)
+  1 taps @130: max stack 1 | max depthMul 1.000 | max commanded slip 0.5500 rad = 31.5 deg | max |stackTurn| 0.000 rad/s | reached peak slip 26.9 deg
+  3 taps @130: max stack 3 | max depthMul 1.300 | max commanded slip 0.7150 rad = 41.0 deg | max |stackTurn| 1.700 rad/s | reached peak slip 50.0 deg
+  5 taps @130: max stack 5 | max depthMul 1.600 | max commanded slip 0.8800 rad = 50.4 deg | max |stackTurn| 2.518 rad/s | reached peak slip 64.9 deg
+  6 taps @130: max stack 5 | max depthMul 1.600 | max commanded slip 0.8800 rad = 50.4 deg | max |stackTurn| 2.518 rad/s | reached peak slip 64.9 deg

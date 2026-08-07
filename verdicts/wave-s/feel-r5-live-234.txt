@@ -1,0 +1,43 @@
+== RENDER SIZE, verbatim from ctx.renderSize()
+  {"w":1280,"h":720,"cssW":1280,"cssH":720,"internalW":1280,"internalH":720,"maxInternal":[1280,720],"cap":720,"pixelRatio":1,"devicePixelRatio":1}
+  (no frame-time number appears anywhere in this file, by instruction)
+
+== 2. THE THREE ORDERINGS AT HEAD (round 3: 2.22 / 2.68 / 0.78 s half-peak)
+  HEAD  entry peak slip 32.3 / 32.3 / 32.3 deg (signed)
+  HEAD  A centred 1.85 s | B tapped 2.03 s | C HELD 0.63 s   [10 deg bar 3.22 / 3.32 / 0.72]
+  HEAD  ORDERING hands-off < tapped: HOLDS | held < hands-off: HOLDS
+  KILL(hbCmd out of the branch) entry peak slip 32.3 / 32.3 / 32.3 deg (signed)
+  KILL(hbCmd out of the branch) A centred 1.87 s | B tapped 2.04 s | C HELD 0.65 s   [10 deg bar 3.23 / 3.31 / 0.74]
+  KILL(hbCmd out of the branch) ORDERING hands-off < tapped: HOLDS | held < hands-off: HOLDS
+
+== 2b. THE SAME THREE ORDERINGS WITH ONE 0.15 s SPACE TAP 0.5 s INTO THE DRIFT
+  with a mid-drift Space tap: A centred 0.62 s | B tapped 0.62 s | C HELD 0.62 s
+  ORDERING hands-off < tapped: BROKEN | held < hands-off: HOLDS
+
+== 3. THE TAP CHAIN, SIGNED AND UNWRAPPED, LIVE (+ = the direction the driver asked for)
+  100 km/h 1 tap(s): nose +139.8 deg | course +135.4 deg | peak signed slip +26.2 deg | worst WRONG-WAY yaw -51 deg/s | 98->172 km/h (max 173) | drift 16%
+  100 km/h 2 tap(s): nose +163.3 deg | course +159.4 deg | peak signed slip +39.2 deg | worst WRONG-WAY yaw -23 deg/s | 98->139 km/h (max 139) | drift 64%
+  100 km/h 3 tap(s): nose +170.5 deg | course +167.1 deg | peak signed slip +49.1 deg | worst WRONG-WAY yaw -19 deg/s | 98->115 km/h (max 115) | drift 49%
+  100 km/h 5 tap(s): nose +323.3 deg | course +319.6 deg | peak signed slip +64.0 deg | worst WRONG-WAY yaw -20 deg/s | 98->35 km/h (max 113) | drift 87%
+  100 km/h 6 tap(s): nose +385.2 deg | course +375.5 deg | peak signed slip +65.0 deg | worst WRONG-WAY yaw -43 deg/s | 98->26 km/h (max 112) | drift 88%
+  130 km/h 1 tap(s): nose +150.8 deg | course +147.7 deg | peak signed slip +54.2 deg | worst WRONG-WAY yaw -41 deg/s | 127->132 km/h (max 141) | drift 50%
+  130 km/h 2 tap(s): nose +145.6 deg | course +141.6 deg | peak signed slip +39.7 deg | worst WRONG-WAY yaw -36 deg/s | 127->150 km/h (max 151) | drift 70%
+  130 km/h 3 tap(s): nose +150.1 deg | course +146.4 deg | peak signed slip +49.9 deg | worst WRONG-WAY yaw -29 deg/s | 127->126 km/h (max 141) | drift 55%
+  130 km/h 5 tap(s): nose +218.3 deg | course +216.6 deg | peak signed slip +64.8 deg | worst WRONG-WAY yaw -29 deg/s | 127->49 km/h (max 141) | drift 87%
+  130 km/h 6 tap(s): nose +339.1 deg | course +329.1 deg | peak signed slip +65.5 deg | worst WRONG-WAY yaw -82 deg/s | 127->27 km/h (max 141) | drift 87%
+  200 km/h 1 tap(s): nose +120.5 deg | course +117.4 deg | peak signed slip +55.0 deg | worst WRONG-WAY yaw -69 deg/s | 196->152 km/h (max 202) | drift 67%
+  200 km/h 2 tap(s): nose +117.1 deg | course +112.7 deg | peak signed slip +40.1 deg | worst WRONG-WAY yaw -48 deg/s | 195->181 km/h (max 201) | drift 48%
+  200 km/h 3 tap(s): nose +128.0 deg | course +124.1 deg | peak signed slip +50.9 deg | worst WRONG-WAY yaw -49 deg/s | 196->146 km/h (max 202) | drift 79%
+  200 km/h 5 tap(s): nose +148.9 deg | course +146.6 deg | peak signed slip +66.0 deg | worst WRONG-WAY yaw -58 deg/s | 196->72 km/h (max 202) | drift 87%
+  200 km/h 6 tap(s): nose +215.8 deg | course +207.6 deg | peak signed slip +65.8 deg | worst WRONG-WAY yaw -138 deg/s | 196->33 km/h (max 202) | drift 87%
+  MIRROR CHECK 130 km/h 5 taps on KeyA (steer +1): raw nose 303.7 deg (must be POSITIVE where KeyD is negative)
+
+== 4. GROUND SPEED MANUFACTURED BY THE FORWARD-EULER TRANSPORT PAIR, metered at the line
+   (round 3 metered driftFlick the same way: 6.2173 -> 0.0000 m/s)
+  level-5 tap chain @130 km/h : |v| CREATED by the r-coupling 0.2344 m/s (0.8439 km/h) over 1119 substeps | saturated 0.13 s | 127.4->49.4 km/h
+  level-5 tap chain @200 km/h : |v| CREATED by the r-coupling 0.3849 m/s (1.3857 km/h) over 1081 substeps | saturated 0.42 s | 195.8->55.2 km/h
+  Space HELD 3 s @250 km/h    : |v| CREATED by the r-coupling 0.3547 m/s (1.2769 km/h) over 830 substeps | saturated 0.43 s | 244.7->27.5 km/h
+  6 s of plain cornering @200 : |v| CREATED by the r-coupling 0.1688 m/s (0.6075 km/h) over 1619 substeps | saturated 0.00 s | 196.0->213.4 km/h
+
+== CONSOLE / PAGE ERRORS ACROSS THE WHOLE SESSION
+  NONE

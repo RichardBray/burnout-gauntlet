@@ -274,9 +274,14 @@ export const TUNE = {
   //   * geometric, at low speed:  |v| / minRadius
   //   * grip-limited, at speed:   aLatMax / |v|,  with aLatMax including downforce
   // They cross at sqrt(aLatMax * minRadius), and MEASURED (tools/handling-measure.mjs test 3, tick
-  // 120 Hz, full lock, speed held) the curve peaks at 62.6 deg/s at 45 km/h on an 11.4 m radius,
+  // 120 Hz, full lock, speed held) the curve peaks at 76.8 deg/s at 36 km/h on a 7.5 m radius,
   // falls monotonically above that, and reads 33.5 deg/s at the research's one calibrated 40.2 m/s
-  // anchor and 27.8 deg/s at vMax - 0.44 of the peak.
+  // anchor and 27.8 deg/s at vMax - 0.36 of the peak.
+  // RE-MEASURED IN WAVE-S ROUND 5, on the same instrument, because the numbers this block used to
+  // quote (62.6 deg/s at 45 km/h on an 11.4 m radius, falloff 0.44) were taken at minRadius 11.5 and
+  // the user's sharpness passes took it to 7.57. The 40.2 m/s and vMax figures did NOT move, because
+  // the GRIP branch binds there and only the geometric branch changed - which is what made the stale
+  // block insidious: two thirds of the sentence stayed true. All four rows still score HIT.
   //
   // The steering angle is then whatever ACHIEVES that rate, not the Ackermann angle for it. That
   // distinction cost a measurement to find: commanding the bare Ackermann angle L*r/v produced
@@ -398,10 +403,16 @@ export const TUNE = {
   // approached at `handbrakeAssist` 1/s through the same rHold identity as the drift, so holding
   // Space plus lock gives the same readable ~34 deg slide at 80 km/h and at 250 km/h. The old
   // handbrakeAssist (0.25) was a raw yaw-rate gain; this one is a rate of angle approach in 1/s.
-  // SHARPNESS, on the user's report that the handbrake turn is not sharp enough. The DEPTH is not
-  // the problem and is not touched: 0.55 rad = 31.5 deg matches the 32-35 deg measured in real
-  // play, and deepening it is what produced the 78 deg flat spin documented above. What was slow
-  // is how fast that angle ARRIVES. `handbrakeAssist` 1.60 -> 3.20 halves the time constant from
+  // SHARPNESS, on the user's report that the handbrake turn is not sharp enough. What was slow is
+  // how fast the commanded angle ARRIVES.
+  // CORRECTION, wave-s round 5: this used to go on to say "the DEPTH is not the problem and is not
+  // touched: 0.55 rad = 31.5 deg". That was true of `handbrakeAssist`/`handbrakeRate` and is FALSE
+  // of the file as a whole, because `handbrakeTapDepthStep` below multiplies exactly this constant.
+  // MEASURED (tools/_feelr5-kill.mjs section 4, 130 km/h, the user's own 0.15 s / 0.20 s tap
+  // generator): a 1-tap command is 0.5500 rad = 31.5 deg, 3 taps command 0.7150 rad = 41.0 deg and
+  // 5+ taps command 0.8800 rad = 50.4 deg, with peak slip ACTUALLY REACHED 26.9 / 50.0 / 64.9 deg.
+  // So a deep chain commands well outside the 32-35 deg the research measures in play. That is the
+  // user's deliberate choice and the numbers below are his; the comment is corrected, not the value. `handbrakeAssist` 1.60 -> 3.20 halves the time constant from
   // ~0.6 s to ~0.3 s, and `handbrakeRate` 0.75 -> 1.60 lifts the rate limiter that was the actual
   // binding constraint on entry - at 0.75 rad/s the first 200 ms closed only about a quarter of
   // the angle error, so the car rotated into the slide over half a second instead of snapping.
@@ -424,17 +435,32 @@ export const TUNE = {
   handbrakeTapBoost: 1.40,    // assist/rate multiplier at full kick (on top of hold values)
   handbrakeTapWindow: 0.25,   // s held: at or under this, release still lingers the command
   handbrakeTapLinger: 0.36,   // s the slip command outlives a short tap after Space comes up
-  // Chain: re-taps escalate stack while kick/linger/window are open. Authority is assist/rate
-  // only — no additive rKick and no yawRate impulse (both read as camera shake).
+  // Chain: re-taps escalate stack while kick/linger/window are open.
+  // CORRECTION, wave-s round 5: this used to say "authority is assist/rate only - no additive rKick
+  // and no yawRate impulse". The second half is still true and is the important half - nothing here
+  // ever writes `state.yawRate` directly, so there is no impulse and no camera whip. The first half
+  // has been false since `handbrakeTapTurnRate` landed: `stackTurn` IS an additive yaw-rate demand,
+  // it is added into `rWant` and it FLOORS it. Measured, 130 km/h: max |stackTurn| 1.700 rad/s at 3
+  // taps and 2.518 rad/s at 5 (tools/_feelr5-kill.mjs section 4). Sustained rate demand, not impulse.
   handbrakeTapChainWindow: 0.70, // s after a tap during which the next escalates
   handbrakeTapStackStep: 0.55,   // +55% assist/rate per extra tap (1 / 1.55 / 2.1 / 2.65 / 3.2)
   handbrakeTapStackMax: 5,       // hard cap so a mash cannot spin the car free
   handbrakeTapDepthStep: 0.15,   // +15% commanded slip depth per stack level; persists while the
                                  // command is live (held or lingering), not just during the kick,
                                  // so each tap in a chain durably tightens the turn radius
-  handbrakeTapDepthMax: 1.80,    // cap on the stack depth multiplier: 0.55 * 1.45 = 0.80 rad
-                                 // (~46 deg) commanded at full lock, still under the rate bound
-                                 // and yawRateMax guards below
+  // Backstop cap on the stack depth multiplier. IT DOES NOT BIND AT THE SHIPPED TUNING AND A
+  // KILL-CONTROL OF IT WILL MEASURE INERT - read this before spending a round on it. The reachable
+  // multiplier is `1 + (handbrakeTapStackMax - 1) * handbrakeTapDepthStep * depthEnv` with
+  // `depthEnv <= 1`, i.e. 1 + 4*0.15 = 1.60, so 1.80 is never selected by the Math.min.
+  // MEASURED (tools/_feelr5-kill.mjs section 3, 130 km/h): caps 1.80 and 1.60 are IDENTICAL to the
+  // decimal (5 taps +210.2 deg of signed heading, peak slip 64.89 deg; 6 taps +274.3 / 64.89), and
+  // 1.40 does bite (+203.2 / 59.07, and 1.20 gives +187.1 / 52.70). It is kept as a guard so that
+  // raising `handbrakeTapDepthStep` or `handbrakeTapStackMax` cannot silently command an angle the
+  // rate bound would let overshoot - not because it is doing anything today.
+  // CORRECTION, wave-s round 5: this comment used to do its arithmetic with 1.45 (a value the file
+  // does not contain) and quote a result of "0.80 rad (~46 deg)". The reachable command is
+  // 0.55 * 1.60 = 0.8800 rad = 50.4 deg, confirmed by measurement in section 4 of the same tool.
+  handbrakeTapDepthMax: 1.80,
   handbrakeTapTurnRate: 0.85,    // rad/s of EXTRA sustained yaw-rate demand per stack level past
                                  // the first, in the steer direction, while the command is live.
                                  // Depth alone deepens the slide but barely changes how far the
@@ -443,9 +469,15 @@ export const TUNE = {
                                  // the slip-error correction cannot swing the servo against the
                                  // rotation between taps (measured: -1.3 to -2.1 rad/s spikes
                                  // mid-chain that ate half the heading the taps had earned).
-  handbrakeTapLingerStep: 1.10,  // +45% linger per stack level past the first: a deep chain
+  handbrakeTapLingerStep: 1.10,  // +110% linger per stack level past the first: a deep chain
                                  // carries its rotation after the last tap instead of the servo
                                  // snapping the slide shut 0.36 s after Space comes up.
+                                 // CORRECTION, wave-s round 5: this line used to say "+45%", which
+                                 // is not what 1.10 is. The linger a level-5 chain actually gets is
+                                 // 0.36 * (1 + 4*1.10) = 1.944 s, not the 1.008 s "+45%" implies -
+                                 // the comment understated the mechanic by nearly 2x. A long HOLD
+                                 // does not linger at all: the release branch below zeroes hbCmd
+                                 // outright once the press outlived handbrakeTapWindow.
   // OVER-ROTATION DAMPER. Exactly zero while the yaw rate is at or under the rate the car is
   // ENTITLED to, so it cannot touch ordinary cornering, ever — which is the property that makes it
   // checkable rather than a tuning fudge. CORRECTION, wave-s round 2: the comment here used to say
@@ -457,6 +489,31 @@ export const TUNE = {
   // not touch the LATERAL VELOCITY, so it limits spin without shortening a drift: a steady drift
   // needs a large slip angle, not a large yaw rate.
   spinDamp: 6.0,
+  // THE DAMPER'S OWN FLOOR, in rad/s, and it needs its own constant for a reason that cost a round
+  // to find. In a drift or under an e-brake command the rate the car is ENTITLED to is
+  // `|rHold| + <floor>` (see the rAllow expression in substep()). That floor used to be written as
+  // `handbrakeSlip * handbrakeAssist`, which was 0.55 * 1.60 = 0.880 rad/s when the handling piece
+  // passed at b72de30 - but `handbrakeAssist` is the e-brake's ANGLE-APPROACH RATE, retuned for a
+  // completely different job, and the user's sharpness passes took it 1.60 -> 6.22. The floor went
+  // with it, to 0.55 * 6.22 = 3.421 rad/s, ABOVE `yawRateMax` 2.4 - so `excess` could never be
+  // positive and the damper was dead code in every drift and every e-brake state.
+  // MEASURED on the live page, read out of substep() itself (tools/_feelr5.mjs section 1): during a
+  // 5-tap chain at 130 km/h it fired 0 of 984 substeps with a max `excess` of -1.048 rad/s, and
+  // during a 3 s e-brake hold at 250 km/h 0 of 826 with -1.029. Deterministic confirmation
+  // (tools/_feelr5-kill.mjs section 1): with the borrowed floor, deleting `spinDamp` entirely moves
+  // the chain by 0.1-0.2 deg of heading out of 210-348, i.e. the term was doing nothing.
+  // This is permanent rule 4 - a gain checked against the dynamic range of its consumer - and it is
+  // the reason the floor is now a named rate rather than a product of two constants that are tuned
+  // for other things. 0.880 is not a new number: it is the value in force when the piece passed.
+  // WHAT IT COSTS THE USER'S CHAIN, deterministic, 120 Hz (tools/_feelr5-kill.mjs section 1): 5 taps
+  // at 130 km/h 210.2 -> 208.9 deg of signed heading, 6 taps 274.3 -> 270.5, 5 taps at 100 km/h
+  // 303.5 -> 300.3, peak slip 64.89 -> 64.90 deg, speed kept identical. Under 1.4% of the heading
+  // and nothing at all of the depth.
+  // WHAT IT BUYS, same harness, section 2: held brake + full lock at 130 km/h, peak slip
+  // 37.16 -> 34.52 deg. KILL-CONTROL: with this floor AND `spinDamp` set to 0 that case reads 37.22,
+  // i.e. HEAD's value to two decimals - so the catch is the damper doing its job, not the floor
+  // value moving something else.
+  spinDampDriftFloor: 0.88,
   // Anti-pirouette guard. Sized ABOVE the peak cornering rate the grip model can produce
   // (measured 62.6 deg/s = 1.09 rad/s at 45 km/h) so it never binds while cornering, and only ever
   // catches a genuine spin. Named rather than inlined because a guard that silently binds during
@@ -1129,6 +1186,10 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     // as a comment claiming a change the code does not make. It is no longer free ENERGY, but it is still a
     // scripted instantaneous rotation rather than a force, and I could not source it from the tyre
     // model - see the verdict's honest miss 1 and the kill-control behind it.
+    // STILL TRUE BUT NO LONGER CURRENT (wave-s round 5): every depth figure in this block was
+    // measured at b72de30, and the user's own commits since then changed the drift path around it.
+    // The conservation result is algebraic and cannot go stale; the 6.4-of-14.9 deg kill-control has
+    // NOT been re-run at HEAD and must be re-measured before it is quoted again.
     if (state.drifting && Math.abs(slipNow) > satRear * 0.5) {
       const dPhi = -dSign * TUNE.driftFlick * dCounter;
       const cPhi = Math.cos(dPhi), sPhi = Math.sin(dPhi);
@@ -1202,8 +1263,11 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
       // it. The same command therefore produces the same readable slide at 80 and at 250 km/h,
       // where round 1's grip-cut-and-hope produced +26% speed at one end and -86% at the other.
       // Tap kick multiplies assist/rate on the press edge so a mid-corner dab tightens harder
-      // than a plain hold. No additive rWant kick and no direct yawRate write — those read as
-      // chase-cam shake through slipSwing / slipAim / accelG jerk.
+      // than a plain hold. No IMPULSE and no direct yawRate write — those read as chase-cam shake
+      // through slipSwing / slipAim / accelG jerk. (Corrected wave-s round 5: this said "no
+      // additive rWant kick", and `stackTurn` a few lines down is exactly an additive rWant term.
+      // What the file actually holds to is that every term here is a SUSTAINED RATE DEMAND fed to
+      // the servo, never a one-substep write to `state.yawRate`.)
       // stackMul: 1 / 1.55 / 2.1 / 2.65 / 3.2 at taps 1..5.
       const stackMul = 1 + Math.max(0, hbTapStack - 1) * TUNE.handbrakeTapStackStep;
       const kick = hbTapKick;
@@ -1387,12 +1451,35 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     // drift is the sustaining rate and not the driver's requested rate - otherwise it removes every
     // slide the moment the steering is centred, since rTarget is then zero. Outside a drift it is
     // unchanged, so it still cannot touch ordinary cornering.
+    // THE FLOOR IS `spinDampDriftFloor` AND NOT `handbrakeSlip * handbrakeAssist`. The old product
+    // reached 3.421 rad/s once the user's sharpness passes retuned `handbrakeAssist`, which is above
+    // `yawRateMax` 2.4, so `excess` below could never be positive and this whole damper was inert in
+    // exactly the states it exists for. See the constant's own comment for the live read-out and the
+    // kill-control.
     const rAllow = state.drifting || handbrake || hbCmd > 0.02
-      ? Math.max(Math.abs(rTarget), Math.abs(rHold) + TUNE.handbrakeSlip * TUNE.handbrakeAssist)
+      ? Math.max(Math.abs(rTarget), Math.abs(rHold) + TUNE.spinDampDriftFloor)
       : Math.abs(rTarget);
     const excess = Math.abs(state.yawRate) - rAllow;
     if (excess > 0) yawAccel -= Math.sign(state.yawRate) * excess * TUNE.spinDamp;
 
+    // THE ROTATING-FRAME TRANSPORT PAIR, and a disclosed integrator artefact. `aLong` carries
+    // `+ yawRate * vLat` and the line below carries `- yawRate * v`; together they are `I + h*r*J`
+    // with J antisymmetric, so the cross terms cancel exactly and the yaw coupling is
+    // norm-preserving in CONTINUOUS time. In forward Euler it multiplies |v| by sqrt(1 + r^2 h^2)
+    // per substep, i.e. +1.20 %/s while the yaw rate sits at yawRateMax with SUBSTEP 1/240 - and a
+    // level-5 tap chain is the first thing in this file that can pin the yaw rate at the clamp for
+    // seconds. `state.ground` is the speedometer and the engine note (da65fcf), so that is worth a
+    // number rather than an argument.
+    // MEASURED AT THE LINE, live, tools/_feelr5.mjs section 4, summing exactly what the r-coupling
+    // alone does to hypot(speed, vLat) each substep: a full level-5 chain manufactures **0.2344 m/s**
+    // at 130 km/h and **0.3849 m/s** at 200, an e-brake held 3 s at 250 km/h **0.3547 m/s**, and
+    // six seconds of ORDINARY cornering with no e-brake at all **0.1688 m/s** - so the chain adds
+    // about 0.07-0.22 m/s over what the file already did before the tap mechanic existed. For scale,
+    // round 3's `driftFlick` injection created **6.2173 m/s** over its six-beat chain, which is
+    // 16-27x more, and these manoeuvres BLEED 78-140 km/h over the same window. At 0.84-1.39 km/h
+    // total it is under one unit of the speedometer's own display. NOT FIXED, deliberately: an exact
+    // rotation of the pair would close it, and shipping that change to collect a number this size
+    // would be tuning against a measurement that does not support it.
     state.speed = v + aLong * h;
     state.vLat += (aLatBody - aResist * dirS - state.yawRate * v) * h;
     state.yawRate = clamp(state.yawRate + yawAccel * h, -TUNE.yawRateMax, TUNE.yawRateMax);

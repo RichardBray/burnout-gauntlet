@@ -1,0 +1,44 @@
+== RENDER SIZE, verbatim from ctx.renderSize()
+  {"w":1280,"h":720,"cssW":1280,"cssH":720,"internalW":1280,"internalH":720,"maxInternal":[1280,720],"cap":720,"pixelRatio":1,"devicePixelRatio":1}
+  (no frame-time number appears anywhere in this file, by instruction)
+
+== 1. spinDamp / rAllow, READ OUT OF substep() ON THE LIVE PAGE (yawRateMax = 2.4 rad/s)
+  AS SHIPPED (spinDampDriftFloor)                    
+    5-tap chain @130: spinFloor IN USE 0.880 rad/s | max |rHold| 1.820 | max |rTarget| 2.013
+      rAllow 1.193..2.700 rad/s | max excess 1.203 rad/s | spinDamp FIRED 111/904 substeps | damper impulse 1.522 rad/s
+      -> nose +224.5 deg | course +222.0 deg | peak |slip| 65.3 deg | max |yawRate| 2.400 | saturated 0.06 s | cmd live 3.45 s | 127->47 km/h
+  AS SHIPPED (spinDampDriftFloor)                    
+    Space HELD 3 s @250: spinFloor IN USE 0.880 rad/s | max |rHold| 0.386 | max |rTarget| 1.562
+      rAllow 0.899..1.562 rad/s | max excess 1.483 rad/s | spinDamp FIRED 135/484 substeps | damper impulse 3.833 rad/s
+      -> nose +80.5 deg | course +14.0 deg | peak |slip| 67.8 deg | max |yawRate| 2.400 | saturated 0.42 s | cmd live 1.93 s | 246->90 km/h
+  PRE-FIX floor = handbrakeSlip*handbrakeAssist=3.421
+    5-tap chain @130: spinFloor IN USE 3.421 rad/s | max |rHold| 1.745 | max |rTarget| 1.941
+      rAllow 3.446..5.166 rad/s | max excess -1.062 rad/s | spinDamp FIRED 0/976 substeps | damper impulse 0.000 rad/s
+      -> nose +218.3 deg | course +216.5 deg | peak |slip| 64.8 deg | max |yawRate| 2.400 | saturated 0.09 s | cmd live 3.45 s | 127->49 km/h
+  PRE-FIX floor = handbrakeSlip*handbrakeAssist=3.421
+    Space HELD 3 s @250: spinFloor IN USE 3.421 rad/s | max |rHold| 1.055 | max |rTarget| 3.135
+      rAllow 3.429..4.476 rad/s | max excess -1.029 rad/s | spinDamp FIRED 0/833 substeps | damper impulse 0.000 rad/s
+      -> nose +95.1 deg | course +31.0 deg | peak |slip| 67.9 deg | max |yawRate| 2.400 | saturated 0.43 s | cmd live 2.98 s | 245->27 km/h
+  CTRL  as shipped AND spinDamp 6.0 -> 0             
+    5-tap chain @130: spinFloor IN USE 0.880 rad/s | max |rHold| 1.751 | max |rTarget| 1.950
+      rAllow 1.188..2.631 rad/s | max excess 1.209 rad/s | spinDamp FIRED 124/981 substeps | damper impulse 0.000 rad/s
+      -> nose +219.1 deg | course +217.3 deg | peak |slip| 64.8 deg | max |yawRate| 2.400 | saturated 0.10 s | cmd live 3.45 s | 127->49 km/h
+  CTRL  as shipped AND spinDamp 6.0 -> 0             
+    Space HELD 3 s @250: spinFloor IN USE 0.880 rad/s | max |rHold| 1.100 | max |rTarget| 3.132
+      rAllow 0.884..3.132 rad/s | max excess 1.483 rad/s | spinDamp FIRED 156/839 substeps | damper impulse 0.000 rad/s
+      -> nose +95.4 deg | course +31.4 deg | peak |slip| 67.9 deg | max |yawRate| 2.400 | saturated 0.44 s | cmd live 3.00 s | 245->26 km/h
+
+== 2. THE THREE ORDERINGS AT HEAD (round 3: 2.22 / 2.68 / 0.78 s half-peak)
+  HEAD  entry peak slip 32.2 / 32.2 / 32.2 deg (signed)
+  HEAD  A centred 1.87 s | B tapped 2.05 s | C HELD 0.65 s   [10 deg bar 3.23 / 3.30 / 0.73]
+  HEAD  ORDERING hands-off < tapped: HOLDS | held < hands-off: HOLDS
+  KILL(hbCmd out of the branch) entry peak slip 32.2 / 32.2 / 32.2 deg (signed)
+  KILL(hbCmd out of the branch) A centred 1.87 s | B tapped 2.05 s | C HELD 0.66 s   [10 deg bar 3.23 / 3.31 / 0.74]
+  KILL(hbCmd out of the branch) ORDERING hands-off < tapped: HOLDS | held < hands-off: HOLDS
+
+== 2b. THE SAME THREE ORDERINGS WITH ONE 0.15 s SPACE TAP 0.5 s INTO THE DRIFT
+  with a mid-drift Space tap: A centred 0.62 s | B tapped 0.62 s | C HELD 0.62 s
+  ORDERING hands-off < tapped: HOLDS | held < hands-off: BROKEN
+
+== CONSOLE / PAGE ERRORS ACROSS THE WHOLE SESSION
+  NONE

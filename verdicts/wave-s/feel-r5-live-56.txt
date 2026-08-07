@@ -1,0 +1,29 @@
+== RENDER SIZE, verbatim from ctx.renderSize()
+  {"w":1280,"h":720,"cssW":1280,"cssH":720,"internalW":1280,"internalH":720,"maxInternal":[1280,720],"cap":720,"pixelRatio":1,"devicePixelRatio":1}
+  (no frame-time number appears anywhere in this file, by instruction)
+
+== 5. spinDampFloor: THE FIX AND ITS KILL-CONTROL, n=3 a cell, medians reported
+  --- HEAD floor 3.421 (handbrakeSlip*handbrakeAssist)
+    5-tap chain      @130: nose 295.4 deg [220/305/295] | course 294.0 deg | peak |slip| 65.2 deg | worst wrong-way yaw -82 deg/s | kept 29% of entry speed | damper fired 0/934 impulse 0.000 rad/s | floor in use 3.421
+    Space HELD 3 s   @250: nose 79.0 deg [89/77/79] | course 46.5 deg | peak |slip| 32.5 deg | worst wrong-way yaw 0 deg/s | kept 31% of entry speed | damper fired 0/763 impulse 0.000 rad/s | floor in use 3.421
+    SPIN: S+D held 2 s @130: nose -67.0 deg [-67/-67/-67] | course -238.3 deg | peak |slip| 74.5 deg | worst wrong-way yaw -138 deg/s | kept 13% of entry speed | damper fired 0/540 impulse 0.000 rad/s | floor in use 3.421
+    6-tap mash       @200: nose 172.4 deg [157/172/221] | course 162.8 deg | peak |slip| 65.9 deg | worst wrong-way yaw -117 deg/s | kept 19% of entry speed | damper fired 0/860 impulse 0.000 rad/s | floor in use 3.421
+  --- FIX  floor 0.880 (own constant)                 
+    5-tap chain      @130: nose 280.1 deg [184/280/288] | course 277.5 deg | peak |slip| 65.5 deg | worst wrong-way yaw -45 deg/s | kept 29% of entry speed | damper fired 130/863 impulse 3.097 rad/s | floor in use 0.880
+    Space HELD 3 s   @250: nose 78.5 deg [91/78/78] | course 46.8 deg | peak |slip| 32.4 deg | worst wrong-way yaw 0 deg/s | kept 32% of entry speed | damper fired 74/725 impulse 1.180 rad/s | floor in use 0.880
+    SPIN: S+D held 2 s @130: nose -63.1 deg [-63/-63/-65] | course -236.2 deg | peak |slip| 73.0 deg | worst wrong-way yaw -138 deg/s | kept 13% of entry speed | damper fired 36/497 impulse 0.153 rad/s | floor in use 0.880
+    6-tap mash       @200: nose 213.4 deg [167/213/220] | course 206.1 deg | peak |slip| 65.9 deg | worst wrong-way yaw -119 deg/s | kept 17% of entry speed | damper fired 166/973 impulse 3.564 rad/s | floor in use 0.880
+  --- KILL floor 0.880 + spinDamp 6.0 -> 0            
+    5-tap chain      @130: nose 306.4 deg [217/306/307] | course 302.7 deg | peak |slip| 65.3 deg | worst wrong-way yaw -86 deg/s | kept 27% of entry speed | damper fired 150/971 impulse 0.000 rad/s | floor in use 0.880
+    Space HELD 3 s   @250: nose 80.3 deg [95/80/80] | course 49.0 deg | peak |slip| 32.5 deg | worst wrong-way yaw 0 deg/s | kept 30% of entry speed | damper fired 81/830 impulse 0.000 rad/s | floor in use 0.880
+    SPIN: S+D held 2 s @130: nose -69.5 deg [-69/-70/-70] | course -241.3 deg | peak |slip| 74.5 deg | worst wrong-way yaw -138 deg/s | kept 13% of entry speed | damper fired 41/539 impulse 0.000 rad/s | floor in use 0.880
+    6-tap mash       @200: nose 216.6 deg [171/217/222] | course 209.4 deg | peak |slip| 65.9 deg | worst wrong-way yaw -129 deg/s | kept 17% of entry speed | damper fired 169/978 impulse 0.000 rad/s | floor in use 0.880
+
+== 6. MID-DRIFT SPACE TAP: is it the LINGER that flattens the orderings, or the tap itself?
+  HEAD, no mid-drift tap (control)      : A centred 1.87 | B tapped 2.17 | C HELD 1.32 s [10 deg bar 3.23/3.40/1.42] | post-entry peak |slip| 31.0/31.0/31.0 deg | hands-off<tapped HOLDS, held<hands-off HOLDS
+  HEAD, 0.15 s Space tap at t=1.40 s    : A centred 0.62 | B tapped 0.62 | C HELD 0.62 s [10 deg bar 0.72/0.72/0.72] | post-entry peak |slip| 31.0/31.0/31.0 deg | hands-off<tapped BROKEN, held<hands-off BROKEN
+  KILL hbCmd, 0.15 s Space tap at t=1.40: A centred 0.62 | B tapped 0.62 | C HELD 0.62 s [10 deg bar 0.72/0.72/0.72] | post-entry peak |slip| 31.0/31.0/31.0 deg | hands-off<tapped BROKEN, held<hands-off HOLDS
+  KILL hbCmd, no mid-drift tap          : A centred 1.87 | B tapped 2.17 | C HELD 1.32 s [10 deg bar 3.23/3.38/1.42] | post-entry peak |slip| 31.0/31.0/31.0 deg | hands-off<tapped HOLDS, held<hands-off HOLDS
+
+== CONSOLE / PAGE ERRORS ACROSS THE WHOLE SESSION
+  NONE

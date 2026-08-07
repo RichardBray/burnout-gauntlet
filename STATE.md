@@ -1,6 +1,6 @@
 # STATE — Burnout Gauntlet
 
-Last updated: 2026-08-03 (session 16)
+Last updated: 2026-08-07 (session 18, round 5 live)
 
 ## READ THIS FIRST. IT SUPERSEDES EVERY OTHER "EXACT NEXT ACTION" IN THIS FILE OR IN THE ARCHIVE.
 
@@ -124,8 +124,9 @@ stall defect** that no p50 fix will touch.
 | `fps-harness` | `tools/fps.mjs` | **DONE.** Instrument independently audited and sound |
 | `traffic` | `game/traffic.js` | **PASS** (round 2). Event stream is the wave's best result |
 | `menu` | `game/menu.js`, `game/music.js`, `game/audio.js` | **PASS** (round 2). Soundtrack, two volumes, scene picker |
-| `handling` | `game/physics.js`, `game/camera.js` | **PARTIAL.** Drift fixed; three items open, round 3 live |
-| `perf` | broadest, driven by the profile | **PARTIAL. THE 60 FPS BAR IS NOT MET.** Round 3 live |
+| `handling` | `game/physics.js`, `game/camera.js` | **PASS** (round 3, `b72de30`). Since re-edited BY HAND by the user — see `feel-audit` |
+| `perf` | broadest, driven by the profile | **PARTIAL. THE 60 FPS BAR IS NOT MET.** Round 5 live (session 18) |
+| `feel-audit` | measures only; no game edits | **OPEN, session 18.** The user's own Aug-5 feel commits have never been measured |
 | driver | `game/main.js` (frozen to everyone else) | **DONE.** `da65fcf`, `68c093b` — see the joins below |
 
 **THE ONE NEW CONCURRENCY RULE, AND IT IS SPECIFIC TO THIS ERA.**
@@ -149,7 +150,11 @@ The full evidence is in `verdicts/wave-s/`; only what is still live is written h
 Unusually honest: it logs four failed instruments and prints `NOT FOUND` seven times rather than
 interpolating, and round 1's handling critic re-read it and published which of its numbers may be
 scored HIT/MISS and which are directional only.
-**Score against: boost bar exactly 8.0 s, full-bar-only gate, ceiling ratio ~1.00, 0-100 mph
+**CORRECTED IN ROUND 5: the "ceiling ratio ~1.00" below is WRONG and must not be scored against.**
+It was derived across DIFFERENT cars. The same-car dump (Hunter Cavalry) gives `MaxSpeed` 105 /
+`MaxBoostSpeed` 120 / `BlueMaxBoostSpeed` 175, i.e. **1.14 and 1.67**. See `docs/BURNOUT-HANDLING.md`
+section C.
+**Score against: boost bar exactly 8.0 s, full-bar-only gate, ~~ceiling ratio ~1.00~~, 0-100 mph
 3.45-3.48 s, MaxSpeed 177-201 mph, straight-line yaw < 0.2 deg/s, brake-tap-or-e-brake entry with no
 drift button.
 Do NOT score against: yaw 28-38 deg/s (player-used, speed bracketed not measured — a sanity band
@@ -333,6 +338,136 @@ kill-controls behind the disclosure.
 And round 3's own critic caught the shipped comment quoting a kill-control from a variant that was
 never shipped — **rule 5 cuts both ways: a comment quoting the wrong measurement is the same defect
 as a comment claiming a change the code does not make.**
+
+### ROUND 4 — the HUD. A REFUTATION, and it names the real target.
+
+**`perf-r4` (`598f8db`) + `perf-critic-r4`: the in-frame HUD is SLOWER and does not ship on by
+default.** Round 3's critic had measured a 2.40 ms prize on `cruise` by killing the HUD, and round 4
+tried to collect it by drawing the HUD inside the WebGL frame. Both builder and critic measured the
+same answer at 1280x720 ratio 1 dpr 1 resScale 1, 3 runs a cell, the run THROWING rather than
+printing if the buffer is not exactly that:
+
+| cell (cruise) | p50 | delivered fps | % > 16.7 ms |
+|---|---|---|---|
+| BEFORE `aaa8062` | 15.90 | 59.6 | 24.9% |
+| AFTER, default (what ships) | 15.90 | 61.1 | 20.7% |
+| AFTER `#hudgl=1`, the built change | 16.10 | **56.6** | **41.5%** |
+| DOM layer present, NOT redrawn | 13.40 | 76.0 | 2.3% |
+| DOM layer present AND DIRTIED every frame | 13.50 | 74.3 | 3.0% |
+| no HUD at all | 13.50 | 74.3 | 3.7% |
+
+**THE FINDING, and it is the one round 5 must act on: the HUD's ~2.4 ms is its REDRAW, not its
+layer.** The critic's own missing control — keep the DOM canvas AND dirty it every frame with the
+expensive drawing gone — lands at **13.50 ms, the same as no HUD at all**. So compositing a second
+full-screen layer is free on this machine and the cost is entirely the 2-D drawing work inside
+`hud.js`. `#hudgl=1` ships OFF, lossless, with its price printed in `main.js`.
+Round 4's critic file stops after section 1; the round was cut short there. Sections 0-1 are sound
+and the table above is its own independent measurement, not the builder's.
+
+### THE USER HAND-EDITED THE GAME AFTER ROUND 4. NONE OF IT IS MEASURED.
+
+Commits `f6e677b`, `5b170bb` and PR `ce1c6e2` (Aug 5) are the user's own, not this loop's, and they
+touch the two files the handling piece PASSED on plus four more:
+- `f6e677b` — softer chase-cam turn (`camera.js`), sharper steer, higher base and handbrake turn
+  authority, a mid-corner Space tap kick with stack escalation (`physics.js`, +130 lines).
+- `ce1c6e2` — handbrake tap chain turns past 270 deg; boost denial gets feedback.
+- `5b170bb` — earn popups and `physics.state.earnFeed`, oncoming-lane-only speed earn, boost bar
+  states, NPC horn, tyre smoke in `boost.js`'s trail buffer, and **another -20% on traffic**.
+
+**THE NPC COUNT IS NOW `POOL = 24` (`traffic.js:89`) and `NPC_DENSITY = 0.32` (`world.js:2466`).**
+These are LOWER than the `22`/`0.40` quoted in the session prompt and are the user's own most recent
+cut. **Do not raise either number.** If a critic reports the street reads empty, report it and leave
+the number alone.
+Two consequences for round 5: the round-3 handling numbers no longer describe HEAD, and the new
+per-frame HUD work (`earnFeed`, bar states) lands on exactly the redraw round 4 proved is the cost.
+
+### ROUND 5 — LIVE, session 18. Two scouts landed; a feel builder is running.
+
+Round 5 opened with two STATIC scouts (no browser, so they could run concurrently under the
+frame-time concurrency rule). Both are on disk in full.
+
+**`verdicts/wave-s/perf-r5-scout.md` — the HUD redraw, read line by line, measuring nothing.**
+The number that governs the round: **only 0.95 ms of the HUD's 2.40 is main-thread CPU inside
+`draw()`; ~1.45 ms is raster/transport**, so a plan that only deletes JS is capped at 0.95. Per
+frame the HUD does **7 shadowBlur-enabled fills** (five on shapes that never change), **3
+`ctx.filter` blurs** (the third still blurs a full 559x193 buffer at 720p), ~26 gradients, 90-200
+`measureText` (`hud.js:335` measures per CHARACTER per frame), a **1024x1024 tile blitted to ~638 px
+at `imageSmoothingQuality='high'` under a rotation, every frame**, and ~8000 `Math.sin` for the
+flame contour. `clearRect` of the whole canvas is FREE — round 4's control proves it; do not
+nominate it. The user's `5b170bb` earn popups landed inside the most expensive widget already
+(`hud.js:1085-1096`, ~68 glyph raster ops each, up to 4 live). HUD backing store is confirmed
+1280x720, but `main.js:473` sizes it from CSS pixels, so **the HUD's cost does NOT fall with the
+res slider**. Ranked plan P1-P6 with a per-mechanism kill-control is in the file. It also names a
+control round 5 must re-take: **round 4's 13.50 ms `hud-cheapdraw` floor predates the user's Aug-5
+commits**, and every saving is measured against it.
+`main.js`'s `tick()` was audited for the same defect class and the scout reported **nothing of that
+order rather than inventing a target** — the right answer.
+
+**`verdicts/wave-s/feel-scout-r5.md` — the user's hand-edits audited against the passed round.**
+- **The tap kick is NOT `driftFlick` again.** Its whole output is two lines into `yawAccel`
+  (`physics.js:1255-1256`); it never writes `state.vLat` or `state.speed`. The transport pair is
+  `I + h*r*J` with `J` antisymmetric, so `hypot(speed, vLat)` is conserved in continuous time, shown
+  algebraically. Forward Euler still multiplies |v| by `sqrt(1+r^2h^2)` per substep (**+1.20 %/s
+  while saturated**) and a level-5 chain can now pin `yawRate` at the cap for **1.94 s**, which
+  nothing before could do — disclosed exposure, being metered now.
+- **The sign invariant HOLDS structurally**, traced `main.js:1026` -> `:830` -> `:903` -> `:1415` ->
+  `:1428`; both new sign-carrying terms reuse the shipped `Math.sign(state.steer || 1)`.
+- **The camera cannot out-turn the car more than before** — `camera.js:343-347` still reads
+  `s.yaw - slip*slipAim` and `yawLag 5.4 -> 3.02` makes leading strictly LESS likely. The
+  unmeasured risk inverted: steady LAG at the yaw clamp goes 25.5 -> 45.5 deg (low speed) and
+  16.4 -> 29.4 (vMax), plus up to 18.3 of `slipAim`. `docs/BURNOUT-HANDLING.md` marks every
+  chase-camera figure `NOT FOUND` and retracts its own tail-light measurement, so **no camera
+  constant is scoreable; only the ordering is.**
+- **25 constants changed or introduced, all hand-tuned, none sourced.** Inventory with BEFORE/AFTER
+  in the verdict. **That is legitimate and nothing is to be reverted: the user is the person
+  driving it and overrules the documents and this loop.**
+- **Five rule-5 comment drifts, and two real defects underneath the tuning:** `spinDamp` is provably
+  INERT whenever the e-brake command is live (`handbrakeAssist` was retuned 1.60 -> 6.22 and is
+  reused as a RATE at `physics.js:1391`, putting its floor at 3.421 rad/s above the 2.4 clamp — rule
+  4 exactly), and a single deep tap suppresses round 3's whole drift servo for up to 1.94 s because
+  `:1198` became `if (handbrake || hbCmd > 0.02)`.
+- **The user's own test tool scores an ABSOLUTE heading.** `tools/_hbtap-sharpness.mjs:38` returns
+  `Math.abs(p.state.yaw - yaw0)` and asserts "past 270 deg" off it — it cannot tell a 280 deg carve
+  from a 280 deg pirouette. Being re-scored signed.
+
+### ROUND 5 RESEARCH — THE CHASE CAMERA IS A SPRING, AND WE NOW HAVE REAL DUMPED VALUES.
+
+`verdicts/wave-s/research-camera-r5.md`, appended as section C of `docs/BURNOUT-HANDLING.md`.
+The wave's oldest `NOT FOUND` is partly closed, and it closes it with a THIRD architecture that
+neither the defect report nor round 5's audit considered.
+
+**Paradise's chase camera is a sprung camera with a SEPARATE SPRING COEFFICIENT FOR DRIFTING.**
+Not "yaw plus slip", not velocity-tracking. Corroborated by three independent sources: the
+burnout.wiki attribute dump, the Burnout Paradise decompilation's DWARF dump of
+`BrnDirector::Camera::BehaviourGameplayExternal`, and the BPR Free Camera mod's live-memory sliders.
+Real dumped values for the Hunter Cavalry:
+
+| | chase | bumper |
+|---|---|---|
+| `YawSpring` | **0.08** | **0.7** |
+| `DriftYawSpring` | **0.07** | - |
+| `PitchSpring` | 0.55 | 0.4 |
+| `FieldOfView` | **80** | 80 |
+| `BoostFieldOfView` | **0** (this car authors none) | 105 |
+| `ZAndTiltCutoffSpeedMPH` | 100 | - |
+| `PivotLength`/`Height`/`ZOffset` | 7 / 1 / 1.6 | - |
+
+**Two facts carry it.** The chase camera's yaw spring is authored **8.75x looser** than the rigidly
+bolted bumper camera's. And **`DriftYawSpring` 0.07 is LOWER than `YawSpring` 0.08 — the real game's
+camera converges MORE SLOWLY in a drift, i.e. it lags MORE, exactly where round 5 found our code
+lagging.** Both surviving readings are CONVERGENT: the camera approaches a target it is behind. **An
+additive slip term, which makes the camera LEAD, corresponds to no parameter in the shipped set.**
+So the direction of the user's camera edit is right and the original defect's model is refuted.
+**What is scoreable is the ORDERING — drift convergence slower than non-drift — and NOT any degree
+figure**: no camera-lag figure in degrees exists for any Burnout title, from anyone, so our 45.5 deg
+still has nothing to be scored against.
+`BoostKickAcceleration` 15 against sustained `BoostAcceleration` 12.5 with `BoostKickTime` **0.1 s**
+is the front-loaded boost kick, now with a duration.
+Still `NOT FOUND`: the yaw-target expression, spring units/update law/tick rate, recentre RATE
+(mechanism found — `mfCenteringFactor`, `mbSnapToCar`), the FOV-vs-speed curve, **chase**-camera
+boost FOV (the 80 -> 105 is BUMPER-only and must not be transplanted), boost pull-back in metres,
+shake values (system found: `CameraShakeICEController mBoostShake`), and any Burnout 3/Revenge
+camera figure.
 
 ### A MEASUREMENT RULE THIS WAVE ADDED, AND IT IS NOT OPTIONAL
 
