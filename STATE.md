@@ -126,7 +126,7 @@ stall defect** that no p50 fix will touch.
 | `menu` | `game/menu.js`, `game/music.js`, `game/audio.js` | **PASS** (round 2). Soundtrack, two volumes, scene picker |
 | `handling` | `game/physics.js`, `game/camera.js` | **PASS** (round 3, `b72de30`). Since re-edited BY HAND by the user — see `feel-audit` |
 | `perf` | broadest, driven by the profile | **PARTIAL. THE 60 FPS BAR IS NOT MET.** Round 5 live (session 18) |
-| `feel-audit` | measures only; no game edits | **OPEN, session 18.** The user's own Aug-5 feel commits have never been measured |
+| `feel-audit` | `game/physics.js` | **BUILT, `2c54b2a`.** Spin damper repaired; a fresh critic still has to verify it |
 | driver | `game/main.js` (frozen to everyone else) | **DONE.** `da65fcf`, `68c093b` — see the joins below |
 
 **THE ONE NEW CONCURRENCY RULE, AND IT IS SPECIFIC TO THIS ERA.**
@@ -429,6 +429,50 @@ order rather than inventing a target** — the right answer.
 - **The user's own test tool scores an ABSOLUTE heading.** `tools/_hbtap-sharpness.mjs:38` returns
   `Math.abs(p.state.yaw - yaw0)` and asserts "past 270 deg" off it — it cannot tell a 280 deg carve
   from a 280 deg pirouette. Being re-scored signed.
+
+### ROUND 5 — `feel-r5` BUILT, `2c54b2a`. A critic has NOT verified it yet.
+
+**The spin damper was firing 0 of 976 substeps.** Reproduced live out of `substep()` with max
+`excess` **-1.062 rad/s**: `handbrakeAssist` was retuned 1.60 -> 6.22 by the user for a different
+job and is reused as a RATE at `physics.js:1391`, putting the damper's floor at
+`0.55*6.22 = 3.421 rad/s`, above the `yawRateMax` clamp of 2.4. It now has its own constant,
+**`spinDampDriftFloor: 0.88`** — the literal in force when the handling piece PASSED at `b72de30`.
+**The user's tuning is untouched and his chain is intact**: 5 taps at 130 km/h go +210.2 -> +208.9
+deg, peak slip 64.89 -> 64.90, speed identical, and his own `_hbtap-sharpness.mjs` still passes.
+What it buys: held brake + full lock at 130 km/h goes 37.16 -> 34.52 deg of peak slip, and the
+kill-control (same floor, `spinDamp` 0) reads **37.22**, so the catch is the damper and not its
+neighbour. Post-fix it fires 111-156 substeps a run.
+
+**The tap's 1.94 s linger shadows round 3's drift-servo branch, but the damage is REFUTED and the
+builder correctly changed nothing.** All three drift orderings hold at HEAD (1.87 / 2.05 / 0.65 s
+against round 3's 2.22 / 2.68 / 0.78), both ordering properties intact, and removing the linger
+moves them **0.00-0.01 s** — because a 0.9 s hold zeroes `hbCmd` on release and only a genuine tap
+lingers. Its own extension, routed not diagnosed: a mid-drift Space tap flattens all three to
+0.62 s, identically with the linger removed, so it is the PRESS and not the linger.
+
+**Six rule-5 comment drifts corrected, one more than the audit found.** The dead
+`handbrakeTapDepthMax` cap is proved dead BY MEASUREMENT (1.80 and 1.60 identical to the decimal,
+1.40 bites); the constant and the user's value are kept and the inertness is documented at the line
+so nobody spends a round kill-controlling it. The stale `MEASURED` block is re-measured rather than
+estimated: peak **76.8 deg/s at 36 km/h on 7.5 m** (was 62.6 / 45 / 11.4).
+`handling-measure.mjs` reads 39 HIT / 2 MISS before and after.
+
+**The user's "past 270 deg" claim SURVIVES a signed instrument** (`tools/_hbtap-signed.mjs`):
+5 of 6 taps carry **+300.3 / +346.9 deg** with course-over-ground tracking the nose at 99% / 97% —
+a carve, not a pirouette. Two qualifications: it does not generalise (+143.9 deg at 200 km/h), and
+there is a **wrong-way yaw component reaching -138 deg/s on a six-tap chain at 200 km/h** that the
+absolute metric could never have shown. Open, routed.
+
+**The forward-Euler energy artefact is metered and closed: 0.2344 m/s** created over a level-5
+chain at 130 km/h (0.3849 at 200) against ordinary cornering's 0.1688 and `driftFlick`'s 6.2173, on
+manoeuvres that bleed 78-141 km/h. **The builder refused to change the integration for 0.8 km/h**
+and wrote the number and the refusal at the line.
+
+**A METHODOLOGY NOTE WORTH CARRYING FORWARD.** Its first live kill-control read as inert because
+**Chromium served the previous variant's `physics.js` out of memory cache despite `no-store`.**
+Every patch set now gets its own URL namespace and the probe prints the constant it actually used,
+so an unapplied patch can no longer be read as a null result. Any future agent that patches a module
+en route to the browser must do the same.
 
 ### ROUND 5 RESEARCH — THE CHASE CAMERA IS A SPRING, AND WE NOW HAVE REAL DUMPED VALUES.
 
