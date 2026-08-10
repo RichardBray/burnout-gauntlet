@@ -32,7 +32,7 @@
 // WHY THE KEY GATE LIVES HERE AND NOT IN main.js. `main.js` is frozen this round, and its
 // pause contract ("no tick, no input", main.js:601) only implements the first half: the
 // polled `keys` map is cleared once at the moment of pausing, and `down()`'s discrete
-// actions (KeyR, KeyC) are not gated on `paused` at all. This module already owns a
+// actions (KeyR; KeyC was removed in T17) are not gated on `paused` at all. This module owns a
 // capture-phase window keydown listener, and a capture-phase `stopPropagation()` on window
 // runs BEFORE main.js's bubble-phase listener and stops it being called at all. So the gate
 // is implementable here, exactly, without touching the frozen file - and it is also the fix
@@ -213,11 +213,6 @@ function injectStyle() {
   background: ${AMBER}; border: 0;
   clip-path: polygon(8% 0%, 100% 4%, 92% 100%, 0% 95%);
 }
-#bgmenu .val {
-  font: 700 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: 0.04em; color: rgba(232,240,248,0.86);
-}
-#bgmenu .val b { color: ${AMBER_HOT}; font-weight: 700; }
 #bgmenu .hint { font-size: 10px; font-weight: 600; letter-spacing: 0.06em;
   color: rgba(232,240,248,0.46); margin: 3px 0 0; text-transform: none; }
 
@@ -263,9 +258,19 @@ function injectStyle() {
 }
 #bgmenu .trans button:hover { background: rgba(232,240,248,0.22); color: #fff; }
 #bgmenu .trans button.wide { min-width: 96px; text-align: center; }
+/* T7 now-playing panel. It replaced a row of one chip per track, which does not survive a
+   playlist growing from three tracks to nine: the chips wrapped to three lines and the block
+   stopped being a control and started being a table of contents. */
 #bgmenu .now { font: 700 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: rgba(232,240,248,0.86); }
 #bgmenu .now b { color: ${AMBER_HOT}; }
+#bgmenu .np { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 0; min-height: 17px; }
+#bgmenu .np .t { font: 800 13px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: ${AMBER_HOT}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bgmenu .np .a { font: 600 11px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: rgba(232,240,248,0.62); white-space: nowrap; }
+#bgmenu .np .g { margin-left: auto; font: 800 9px/1 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.16em; text-transform: uppercase; color: rgba(232,240,248,0.45); }
 #bgmenu .seg button.sc { text-transform: none; letter-spacing: 0.06em; }
 `;
   document.head.appendChild(el);
@@ -306,8 +311,10 @@ const PLACES = [
 ];
 
 // Codes the game POLLS every frame (main.js:617-630). These are the only ones re-asserted
-// on resume (D5); the discrete actions KeyR and KeyC are deliberately absent, because
-// re-firing a crash or a reset on resume is the D2 bug wearing a different hat.
+// on resume (D5); the discrete action KeyR is deliberately absent, because re-firing a reset on
+// resume is the D2 bug wearing a different hat. The rule is about DISCRETE versus HELD actions
+// and still binds: KeyC used to be the second example here and was removed in T17, but anything
+// discrete added later belongs out of this set for the same reason.
 const HELD_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'Space']);
 
@@ -334,8 +341,8 @@ function gearOf(speedMs) {
   return Math.max(1, Math.min(6, 1 + Math.floor(kmh / 52)));
 }
 
-// Transcribed from main.js, not guessed: the keydown handler `down()` (KeyR at main.js:458,
-// KeyC at main.js:464) and the input mapping inside `frame()` (throttle/brake at :541-543,
+// Transcribed from main.js, not guessed: the keydown handler `down()` (KeyR) and the
+// input mapping inside `frame()` (throttle/brake at :541-543,
 // steer at :550, boost at :551, handbrake at :552, brake lights at :560). Escape is handled
 // in this file. Every row below was also pressed in a real boot and observed to do this.
 const CONTROLS = [
@@ -356,7 +363,6 @@ const CONTROLS = [
   // it says them in the order the player feels them: the rotation is the point.
   ['SPACE', 'handbrake - swings the tail, slows the rear'],
   ['R', 'reset car'],
-  ['C', 'crash'],
   ['ESC', 'pause / resume'],
 ];
 
@@ -433,7 +439,7 @@ export function createMenu({ ctx, onStart } = {}) {
   // If the hash names a scene the picker does not offer, no chip is lit - which is honest.
   let curScene = (() => {
     const m = /(?:^|[#&])scene=([^&]+)/.exec(location.hash || '');
-    const id = m ? decodeURIComponent(m[1]) : 'dusk-highway-chase';
+    const id = m ? decodeURIComponent(m[1]) : 'hud-overlay';
     return SCENES[id] ? id : null;
   })();
 
@@ -542,29 +548,6 @@ export function createMenu({ ctx, onStart } = {}) {
   });
   paintRow.appendChild(paintSeg);
 
-  // ---- resolution scale ------------------------------------------------------
-  // This is the frame-rate control, so it shows its own consequence: the REAL drawing
-  // buffer from ctx.renderSize() and a live fps figure. A scale slider with no readout is
-  // unjudgeable - the player cannot tell 0.7 from 0.5 by looking at a 720p upscale.
-  const resRow = addRow('res', 'Render scale - lower to buy frames');
-  const resSlider = document.createElement('input');
-  resSlider.type = 'range';
-  resSlider.min = '0.4'; resSlider.max = '1'; resSlider.step = '0.05';
-  resSlider.addEventListener('input', () => {
-    ctx.setResScale(parseFloat(resSlider.value));
-    // The old window's frame times were taken at the old buffer size, so they would
-    // libel the new setting. Only ever reset here and on open, never per frame, and
-    // never on the #nomenu harness path (which never constructs a visible menu).
-    if (ctx.frameStats) ctx.frameStats.reset();
-    repaintHud(); // D1 — setResScale() -> resize() -> hud.resize() just cleared the canvas
-    refresh();
-  });
-  const resVal = h('div', 'val');
-  const fpsVal = h('div', 'val');
-  const resHint = h('div', 'hint',
-    'fps here is the paused frame, no physics: treat it as an upper bound.');
-  resRow.append(resSlider, resVal, fpsVal, resHint);
-
   // ---- soundtrack ------------------------------------------------------------
   // `ctx.music` is game/music.js, a module-level singleton in main.js that OUTLIVES boot()
   // so a scene change does not restart the track. It may be absent if this menu is dropped
@@ -578,10 +561,15 @@ export function createMenu({ ctx, onStart } = {}) {
 
   inner.appendChild(h('div', 'rule'));
   const musRow = addRow('music', 'Soundtrack');
-  // Track chips. The value is the playlist INDEX, so this list is generated from
-  // music.tracks() and cannot drift from what the module will actually play.
-  const trackBtns = segment(musRow, music.tracks().map((t, i) => [i, t.title]),
-    (i) => { music.unlock(); music.play(i); refresh(); }, 'sc');
+  // T7: ONE TRACK SHOWN AT A TIME, reached with prev/play/next. The row of per-track chips that
+  // used to live here was fine for three tracks and is wrong for nine - it wrapped onto three
+  // lines and turned a transport into an index. Nothing is lost: the playlist wraps in both
+  // directions, so every track is still reachable from here.
+  const npTitle = h('div', 't', '');
+  const npArtist = h('div', 'a', '');
+  const npGenre = h('div', 'g', '');
+  const np = h('div', 'np');
+  np.append(npTitle, npArtist, npGenre);
   const trans = h('div', 'trans');
   const bPrev = h('button', null, '◀◀');
   const bPlay = h('button', 'wide', 'Play');
@@ -594,7 +582,7 @@ export function createMenu({ ctx, onStart } = {}) {
   bNext.addEventListener('click', () => { music.unlock(); music.next(); refresh(); });
   bPlay.addEventListener('click', () => { music.unlock(); music.toggle(); refresh(); });
   const nowVal = h('div', 'now');
-  musRow.append(trans, nowVal);
+  musRow.append(np, trans, nowVal);
 
   // ---- volumes: TWO sliders, deliberately -------------------------------------
   // Music runs on its own AudioContext and its own gain straight to `destination`
@@ -682,28 +670,14 @@ export function createMenu({ ctx, onStart } = {}) {
 
     for (const { b, value } of paintBtns) b.classList.toggle('on', value === preferredPaint);
 
-    const rs = ctx.getResScale ? ctx.getResScale() : 1;
-    if (document.activeElement !== resSlider) resSlider.value = String(rs);
-    const sz = ctx.renderSize ? ctx.renderSize() : null;
-    resVal.innerHTML = sz
-      ? `<b>${sz.w}×${sz.h}</b> cap ${sz.cap || cap}p · scale ${rs.toFixed(2)}`
-        + ` &nbsp; window ${sz.cssW}×${sz.cssH}`
-      : `scale ${rs.toFixed(2)}`;
-
-    // n >= 8 because the first couple of samples after an open are the rAF gap across
-    // the open itself (measured ~2000 ms), which read as "0.5 fps" and libelled the setting.
-    const st0 = ctx.frameStats && ctx.frameStats.stats && ctx.frameStats.stats();
-    const st = st0 && st0.n >= 8 ? st0 : null;
-    fpsVal.innerHTML = st
-      ? `<b>${st.fpsP50.toFixed(1)} fps</b> p50 &nbsp; ${st.p50.toFixed(1)} ms &nbsp; n=${st.n}`
-      : 'fps - collecting';
-
     for (const { b, value } of sceneBtns) b.classList.toggle('on', value === curScene);
 
     // ---- soundtrack. Read from music.js's own state, never from what we last clicked ----
     const cur = music.current();
     const inf = music.info();
-    for (const { b, value } of trackBtns) b.classList.toggle('on', value === cur.index);
+    npTitle.textContent = cur.title || '';
+    npArtist.textContent = cur.artist ? `- ${cur.artist}` : '';
+    npGenre.textContent = cur.genre || '';
     bPlay.textContent = cur.playing ? 'Pause' : 'Play';
     if (!inf.unlocked) {
       nowVal.innerHTML = 'starts on <b>DRIVE</b> - browsers need a click first';
@@ -802,22 +776,28 @@ export function createMenu({ ctx, onStart } = {}) {
     if (wasPause) reassertHeldKeys();
   }
 
-  go.addEventListener('click', () => {
+  // DRIVE, RESUME and Enter (hooked in the keydown gate below) all run through primary()
+  // so the music.unlock() gesture and the once-only onStart fire identically regardless of
+  // how the player triggers them.
+  function primary() {
     const wasStart = mode === 'start';
-    // Both buttons are a real user gesture, so both unlock the soundtrack. main.js calls
-    // music.unlock() from onStart for the DRIVE case; this covers RESUME as well, which
-    // matters on `#nomenu=1` (no DRIVE click ever happens) and after a tab-hide, where
-    // Chrome suspends the context and only a gesture can resume it. unlock() is idempotent.
+    // Both the click and Enter are a real user gesture, so both unlock the soundtrack.
+    // main.js calls music.unlock() from onStart for the DRIVE case; this covers RESUME as
+    // well, which matters on `#nomenu=1` (no DRIVE click ever happens) and after a tab-hide,
+    // where Chrome suspends the context and only a gesture can resume it. unlock() is idempotent.
     if (ctx.music && ctx.music.unlock) ctx.music.unlock();
     hide();
     // onStart is called AFTER the menu has closed, per the contract, and still inside this
-    // click's task so it is a live user gesture - which is the whole point: main.js unlocks
-    // WebAudio from here, and an AudioContext resumed outside a gesture stays "suspended".
+    // gesture's task so it is a live user gesture - which is the whole point: main.js
+    // unlocks WebAudio from here, and an AudioContext resumed outside a gesture stays
+    // "suspended".
     if (wasStart && !started) {
       started = true;
       if (onStart) onStart();
     }
-  });
+  }
+
+  go.addEventListener('click', primary);
 
   // ---- Esc -------------------------------------------------------------------
   // This module owns Esc. It listens on window in the CAPTURE phase and never consults the
@@ -843,8 +823,9 @@ export function createMenu({ ctx, onStart } = {}) {
    * moment the sim restarted (hold W on the start card, click DRIVE, 10.037 m/s with the
    * player having touched nothing since). Both are fixed by the same rule - on resume,
    * synthesise a keydown for exactly the polled codes that are still down, and for nothing
-   * else. Discrete actions (KeyR, KeyC) are excluded by HELD_CODES: re-firing a crash on
-   * resume would be D2 again.
+   * else. Discrete actions (KeyR) are excluded by HELD_CODES: re-firing a reset on resume
+   * would be D2 again. The discrete-versus-held distinction is the point and outlives any
+   * particular key - KeyC was the other example until T17 removed it.
    *
    * The start menu deliberately re-asserts NOTHING: `onStart` resets the car to a standstill,
    * so honouring a throttle held during the title card would launch a player who was leaning
@@ -881,6 +862,20 @@ export function createMenu({ ctx, onStart } = {}) {
       if (open) hide(); else show('pause');
       return;
     }
+
+    // Enter mirrors the primary button: DRIVE on the start menu, RESUME on the pause
+    // menu. Gated exactly like the rest of the menu's keys (capture phase +
+    // stopPropagation) so it cannot leak a keydown into main.js's bubble-phase listener.
+    // Enter is absent from HELD_CODES, so reassertHeldKeys never re-fires it on resume.
+    if (e.code === 'Enter') {
+      if (e.repeat) return;
+      if (!open) return;
+      e.preventDefault();
+      e.stopPropagation();
+      primary();
+      return;
+    }
+
     if (!open) return;
 
     // D2: `C` and `R` fired straight through the pause menu and silently wrecked or reset

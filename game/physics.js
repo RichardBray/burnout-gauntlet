@@ -123,7 +123,10 @@ export const TUNE = {
   // tap under load only reached a peak |slip| of 0.22, while 0.985 leaves 17% and the rear steps
   // out. Without any clamp at all a 24 m/s^2 demand locks the rear outright and every touch of the
   // brake is a spin.
-  absHold: 0.985,
+  // 0.985 -> 0.768, from the user's live tuning session (T9). 0.768 leaves sqrt(1-0.768^2) = 64% of
+  // the friction circle for cornering, so a brake tap now loads the rear and turns the car rather
+  // than stepping it out into a spin. The tap drift is softer and far more controllable.
+  absHold: 0.768,
   reverseAccel: 5.0,
   reverseMax: 12,
 
@@ -153,7 +156,7 @@ export const TUNE = {
   // style, and every earn (event or chunked passive) lands in state.earnFeed for the HUD.
   earnChainWindow: 3.0,   // s between events that keeps the multiplier alive
   earnChainMax: 4,        // x4 cap
-  earnChunk: 0.02,        // passive earn (drift/speeding) pops a feed entry per 2% of bar
+  earnChunk: 0.02,        // passive speeding earn pops a feed entry per 2% of bar
   boostEarnDanger: 0.045, // bar/s at vMax; ramps in above 50% of vMax - speeding now earns,
                           // because an earn the player can see (feed + bar) needs to exist
   // Drift is a legitimate earn and always was: Paradise pays for a drift by distance-in-slide.
@@ -168,6 +171,12 @@ export const TUNE = {
   boostPerNearMiss: 0.060,
   boostPerOncoming: 0.085,
   boostPerCheck: 0.100,
+  // OVERRULED BY THE USER (T13), and kept here as the record rather than deleted. `burnoutRefill`
+  // IS NO LONGER READ: a completed full-bar burn now refills to 1 unconditionally. The published
+  // behaviour below is what the game shipped with and what this file used to implement; the user
+  // was shown it and chose the full refill anyway. The figure stays so that a future reader can
+  // see the source we departed from and that we departed from it deliberately.
+  //
   // PUBLISHED: spending the whole bar in one burst performs a "burnout" that refills a PORTION;
   // enough stunts performed WHILE boosting instead refill it completely (a Burnout Chain), which
   // ends only on button release, failure to refill, or a crash. Our stunt proxy is drift time.
@@ -300,7 +309,10 @@ export const TUNE = {
   steerRate: 24.29,     // 1/s the smoothed steer chases the input; keyboard is binary
   // While the e-brake is held, input and yaw-rate demand get this extra multiplier on top of
   // the base curve (user stack: 1.20 -> 1.62 -> 1.94).
-  handbrakeSteerGain: 1.94,
+  // 1.94 -> 2.30, from the user's live tuning session (T9). More steer/yaw demand on the e-brake:
+  // the slide is entered with the nose already turned in rather than waiting for the rear to come
+  // round on its own.
+  handbrakeSteerGain: 2.30,
   // YAW-RATE SERVO on the steering angle: this is the hands, and it is what a human does that a
   // feed-forward angle cannot. Open loop, the angle is solved for a steady state that does not
   // exist yet, so at 60 m/s the yaw rate (fast) outruns the sideslip (slow), both axles saturate,
@@ -676,7 +688,50 @@ export const TUNE = {
   wreckSeverity: 0.92,
   wallFriction: 5.0,    // m/s^2 while the car is held against a wall, applied as a RATE
   contactHold: 0.15,    // s a contact counts as the SAME contact, so one impact = one impulse
+  // How far INSIDE the block boundary the collision wall sits, in metres. The block boundary is
+  // the kerb line, so at 0 the car is stopped dead the instant a wheel leaves the tarmac. Pulling
+  // the wall in lets the car mount the pavement before it hits anything, which is what clipping a
+  // kerb in a drift should feel like. world.js LAYOUT.walkW is the full pavement depth (7.0 m), so
+  // this must stay well under it or the car ends up inside the building line.
+  wallInset: 2.2,
 };
+
+// ---- SURFACES (T4) ---------------------------------------------------------------------------
+// What driving off the tarmac costs. Two independent terms, because they buy two different things
+// and conflating them is what makes an off-road penalty read as an invisible speed cap:
+//
+//   `roll`  m/s^2 of extra rolling resistance. This is what sets TOP SPEED, and only this. Top
+//           speed is where power/v == coastDecel + roll + CD*v^2, so the figure below is solved
+//           from the speed we want rather than dialled in by feel: at coastDecel 1.6, CD 8.328e-4
+//           and powerMass 520, roll 2.14 puts vMax at 68.3 m/s against 78 on tarmac, i.e. 12.5%
+//           down — the middle of the user's 10-15% band. Cross-check: the same term takes the
+//           boosting ceiling from 86 to 76.4, also 11.1% down, so the band holds under boost too.
+//
+//   `grip`  multiplies the tyre force CAPS, and nothing else. It deliberately does NOT touch the
+//           `aLatMax` yaw demand at substep()'s steering block: that demand is what the DRIVER is
+//           asking for, and the long comment there explains why lowering it in step with lost grip
+//           produces a car that just turns less instead of one that slides. Cutting the caps alone
+//           means the ask stays put and the tyres cannot meet it, which is understeer at the front
+//           and a loose rear — the loss of grip the user wants to FEEL, not a number they can only
+//           measure.
+//
+// See world.js `surfaceAt` for why there are two classes here and not four.
+const SURFACES = {
+  tarmac: { grip: 1.00, roll: 0.00 },
+  dirt:   { grip: 0.80, roll: 2.14 },
+};
+// How fast the car takes on a new surface, 1/s. A step change at the kerb is a snap in both speed
+// and grip, which the acceptance criteria rule out; damping it means a boundary crossed at 70 m/s
+// blends over roughly 12 m of travel, short enough to feel like the moment you left the road.
+const SURFACE_BLEND = 6.0;
+// Fraction of the CONTINUOUS boost earn given up at full off-road blend. Off-road still earns —
+// the user asked for a push back onto the road, not a dead zone.
+const OFFROAD_EARN_CUT = 0.5;
+
+// T13. Seconds a refilled bar may sit unspent before the burnout chain lapses. 8 s is a little
+// over one full burn (boostDuration) plus the time to line up the next one, so a player who is
+// actually chaining never loses it, and a player who has wandered off does.
+const BURNOUT_CHAIN_WINDOW = 8.0;
 
 // SUBSTEP is the integration tick, independent of the frame rate. 1/240 is the coarsest step at
 // which the tyre model is stable at full lock and full grip; the cost is 4 substeps per 60 Hz
@@ -740,6 +795,22 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     boostDenied: 0,  // 0..1 pulse on a boost press the full-bar gate refused; HUD/audio feedback
     earnFeed: [],    // this tick's boost earns for the HUD: {type, mult, earn}; cleared each step
     earnMult: 1,     // current event-chain multiplier, x1..earnChainMax
+    // T12: metres travelled in the CURRENT slide, for the HUD's live `DRIFT: 142 m` row. Display
+    // only — the boost a drift earns is still time-based at TUNE.boostEarnDrift and is computed
+    // separately below. Declared here rather than sprung into existence mid-update so the shape
+    // of `state` stays readable; `driftFeedActive` is the edge detector that ends the row.
+    driftMetres: 0,
+    driftFeedActive: false,
+    // Held-contact grinding, for the spark trail: 0..1 intensity while the car is scraping
+    // along a wall or another car (the contact-hold branch of the resolvers), with the
+    // contact point and the slide direction. Purely cosmetic; main.js feeds it to crash.js.
+    grind: 0, grindX: 0, grindZ: 0, grindDx: 0, grindDz: 1,
+    // T13. Consecutive completed full-bar burns. `burnoutFired` carries the new count out to the
+    // HUD and audio once and is cleared on read; `burnoutT` is seconds since the last one.
+    burnouts: 0, burnoutFired: 0, burnoutT: 0,
+    // T4. `surface` is the class the car is standing on this instant; `offRoad` is 0..1 and is the
+    // BLENDED figure, so audio and the HUD fade with the grip rather than switching at the kerb.
+    surface: 'tarmac', offRoad: 0,
   };
 
   let input = { throttle: 0, brake: 0, steer: 0, boost: false, handbrake: false };
@@ -747,13 +818,16 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
   let boostLatch = false;   // the full-bar gate: armed only from a full tank, held until empty
   let boostPrev = false;    // last tick's boost button, for the denied-press edge
   let earnChainT = 1e9;     // s since the last chainable event
-  let driftEarnAcc = 0;     // passive drift earn banked toward the next earnChunk feed entry
+  // (driftEarnAcc lived here: drift earn banked toward the next earnChunk feed entry. T12
+  // replaced the chunked drift popup with a live metres row, so nothing reads it any more.)
   let dangerEarnAcc = 0;    // same, for speeding
   // Seconds of "still in this contact". A boolean was not enough: the resolver puts the car exactly
   // ON the face, so the next substep often finds it a hair outside, the contact reads as released,
   // and the next one re-charges the full impact impulse. With the impulse fired once per genuine
   // contact, a 3.2 deg graze now retains 79% of the speed it arrived with and a square hit 25%.
   let wallCool = 0;
+  let contactBody = null;   // the car body the current wallCool window belongs to; a NEW body
+                            // is an entry edge even inside the window (see hitCarBody)
   let driftHold = 0;
   let tapCmd = 0;           // 0..1 brake-tap drift command, latched and decayed over driftTapLinger
   let hbPrev = false;       // last substep's handbrake, for rising-edge detection
@@ -767,6 +841,14 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
   let counterPrev = 0;      // last substep's countersteer amount, for the flick's rate term
   let wreck = null;         // a wreck-grade contact, published through drainWreck() once
   let eventSource = null;   // see setEventSource()
+  let trafficBodies = null; // see setTrafficBodies(); () => [{pos, yaw, speed, halfLen, halfWid}]
+  let onTrafficHit = null;  // see setTrafficHitListener(); fired once per traffic contact edge
+  let parkedBodies = [];    // see setParkedBodies(); [{x, z, fx, fz, halfLen, halfWid}]
+  let surfaceQuery = null;  // see setSurfaceQuery(); (x, z) => key into SURFACES
+  // The BLENDED surface terms the tyre model actually reads, damped toward the sampled surface's
+  // row once per step(). They start on tarmac so a build with no query wired behaves exactly as
+  // it did before T4 — an absent surface source must cost nothing, not silently grip 0.8.
+  let surfGrip = 1, surfRoll = 0;
   let aLongPrev = 0;        // last substep's DRIVE/BRAKE acceleration, for load transfer only
   let prevGround = 0;       // last tick's signed ground speed, for accelG
 
@@ -794,20 +876,117 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
    * contact normal, `keep` the fraction of the TANGENTIAL component that survives. The inbound
    * normal component is removed outright, because a wall cannot push the car into itself; the
    * tangential component is what the car drives away with. See the TUNE comment at hitNormalSpeed.
+   *
+   * For a MOVING obstacle pass its world velocity as (bx, bz) and the car's velocity RELATIVE to
+   * it as (vx, vz): the shunt is resolved in the obstacle's frame (where it is a wall again) and
+   * the obstacle's velocity is added back, so rear-ending a car doing your own speed costs
+   * nothing and a head-on doubles the closing speed, both falling out of the same arithmetic.
    */
-  function shunt(vx, vz, nx, nz, keep) {
+  function shunt(vx, vz, nx, nz, keep, bx = 0, bz = 0) {
     const tx = -nz, tz = nx;                       // the wall face, in world space
     const vt = (vx * tx + vz * tz) * keep;
     const vn = Math.max(0, vx * nx + vz * nz);     // keep any component already leaving the wall
-    const wx = tx * vt + nx * vn, wz = tz * vt + nz * vn;
+    const wx = tx * vt + nx * vn + bx, wz = tz * vt + nz * vn + bz;
     forward(fwd); leftward(side);
     state.speed = clamp(wx * fwd.x + wz * fwd.z, -TUNE.reverseMax, TUNE.vMaxBoost);
     state.vLat = wx * side.x + wz * side.z;
   }
 
+  /**
+   * One car-shaped body (live traffic or parked), centred (cx, cz) with axis-aligned half
+   * extents (ex, ez), moving at world velocity (bvx, bvz). Severity and shunt are resolved in
+   * the body's frame — see the TRAFFIC comment in collide(). `o` is the live traffic slot to
+   * stamp the hit onto, or null for a body with no simulation side (parked cars).
+   */
+  function hitCarBody(h, cx, cz, ex, ez, bvx, bvz, o) {
+    const hx = ex + 1.0, hz = ez + 1.0;   // +1.0 = hero half width, as blocks
+    const dx = state.pos.x - cx, dz = state.pos.z - cz;
+    if (Math.abs(dx) >= hx || Math.abs(dz) >= hz) return false;
+    const px = hx - Math.abs(dx), pz = hz - Math.abs(dz);
+    forward(fwd); leftward(side);
+    const vx = fwd.x * state.speed + side.x * state.vLat;
+    const vz = fwd.z * state.speed + side.z * state.vLat;
+    let nx = 0, nz = 0;
+    if (px < pz) { state.pos.x = cx + Math.sign(dx || 1) * hx; nx = Math.sign(dx || 1); }
+    else { state.pos.z = cz + Math.sign(dz || 1) * hz; nz = Math.sign(dz || 1); }
+    const rvx = vx - bvx, rvz = vz - bvz;
+    const closing = Math.max(0, -(rvx * nx + rvz * nz));
+    // wallCool is one cooldown for ALL contacts, which is right for a wall face but wrong
+    // across bodies: ramming a rank of parked cars used to stamp only the FIRST car (every
+    // later one began inside the 0.15 s hold, so it never got its impulse or its heroHit and
+    // read as bolted down). A different body is a new contact, whatever the clock says.
+    const entry = wallCool <= 0 || o !== contactBody;
+    contactBody = o;
+    if (entry) {
+      const sev = clamp((closing - TUNE.grazeNormalSpeed)
+        / (TUNE.hitNormalSpeed - TUNE.grazeNormalSpeed), 0, 1);
+      shunt(rvx, rvz, nx, nz, lerp(TUNE.scrapeKeep, TUNE.hitKeep, sev), bvx, bvz);
+      state.yawRate *= lerp(0.9, 0.35, sev);
+      state.impact = Math.max(state.impact, sev);
+      // Stamp the hit on the struck body for traffic.js to consume next update. It has
+      // to be pushed, not re-detected there: this resolver has already separated the
+      // bodies and matched the speeds by the time traffic.update() runs, so its own
+      // overlap test never sees the contact, let alone the pre-impact closing speed.
+      // THE STAMP NOW CARRIES THE CONTACT GEOMETRY, not just the relative velocity. traffic.js
+      // was reconstructing a shove from `(kx, kz)` alone, which is the FULL relative velocity —
+      // it has no way to tell a square rear-end from a corner clip, so every promoted car got
+      // the same push and a random spin sign. What a struck body actually needs is the split:
+      //   * `closing` — the component along the contact normal. This is the shove, and it is
+      //     what a momentum exchange is computed from. `rel` includes the tangential scrub,
+      //     which does not push the car away, so sizing the impulse off `rel` over-reads a
+      //     glancing blow and under-reads nothing.
+      //   * `nx, nz` — the normal, pointing from the body toward the hero. The body goes -n.
+      //   * `off` — where along the struck face the contact landed, as -1..1 of the face's own
+      //     half-extent. 0 is dead centre (pure shove), +-1 is a corner (maximum lever arm).
+      //     This is the term that makes a corner clip spin the car and a square hit not.
+      if (o) {
+        const tx = -nz, tz = nx;
+        const halfT = nx !== 0 ? hz : hx;   // half-extent ACROSS the struck face
+        o.heroHit = {
+          rel: Math.hypot(rvx, rvz), sev, kx: rvx, kz: rvz,
+          closing, nx, nz, off: clamp((dx * tx + dz * tz) / halfT, -1, 1),
+        };
+      }
+      if (onTrafficHit) {
+        // Contact point: the hero's face toward the body. Outgoing direction: the
+        // tangential remainder of the relative velocity (what shunt() keeps), falling
+        // back to the contact normal for a dead-square hit.
+        const dot = rvx * nx + rvz * nz;
+        let dxo = rvx - dot * nx, dzo = rvz - dot * nz;
+        if (dxo * dxo + dzo * dzo < 1e-4) { dxo = nx; dzo = nz; }
+        onTrafficHit({ x: state.pos.x - nx, z: state.pos.z - nz, dirX: dxo, dirZ: dzo,
+          sev, rel: Math.hypot(rvx, rvz) });
+      }
+      if (sev >= TUNE.wreckSeverity && !wreck) {
+        wreck = { speed: Math.hypot(rvx, rvz), dir: { x: -nx, z: -nz }, severity: sev };
+      }
+    } else {
+      state.speed -= Math.sign(state.speed || 1) * TUNE.wallFriction * h;
+      state.vLat *= Math.exp(-14 * h);
+      noteGrind(rvx, rvz, nx, nz);
+    }
+    wallCool = TUNE.contactHold;
+    return true;
+  }
+
+  /** Record a held (grinding) contact for the spark trail: slide dir = tangential velocity. */
+  function noteGrind(vx, vz, nx, nz) {
+    const tx = -nz, tz = nx;
+    const vt = vx * tx + vz * tz;
+    const sg = Math.sign(vt) || 1;
+    state.grind = clamp(Math.abs(vt) / 25, 0, 1);
+    state.grindX = state.pos.x - nx;
+    state.grindZ = state.pos.z - nz;
+    state.grindDx = tx * sg;
+    state.grindDz = tz * sg;
+  }
+
   function collide(h) {
     for (const b of blocks) {
-      const hx = b.w / 2 + 1.0, hz = b.d / 2 + 1.0;
+      // +1.0 is the hero half-width; -wallInset lets the car ride a little way up the pavement
+      // before it contacts anything. Math.max keeps a degenerate thin block from inverting.
+      const inset = TUNE.wallInset;
+      const hx = Math.max(0.5, b.w / 2 + 1.0 - inset), hz = Math.max(0.5, b.d / 2 + 1.0 - inset);
       const dx = state.pos.x - b.cx, dz = state.pos.z - b.cz;
       if (Math.abs(dx) < hx && Math.abs(dz) < hz) {
         const px = hx - Math.abs(dx), pz = hz - Math.abs(dz);
@@ -831,10 +1010,42 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
         } else {
           state.speed -= Math.sign(state.speed || 1) * TUNE.wallFriction * h;
           state.vLat *= Math.exp(-14 * h);
+          noteGrind(vx, vz, nx, nz);
         }
         wallCool = TUNE.contactHold;
+        contactBody = null;   // a wall owns the window now; the next car body is an entry
         return true;
       }
+    }
+    // TRAFFIC. The same two-tier contact as a building, resolved in the struck car's frame: the
+    // severity and the shunt both use the velocity RELATIVE to the body (see shunt()), so
+    // rear-ending a car at matched speed is a graze and a head-on closes at the sum of the two
+    // speeds. Every traffic yaw is a multiple of 90 deg (traffic.js yawOf: forward =
+    // (cos ry, -sin ry)), so the body is an axis-aligned box exactly like a building block, and
+    // the NPC's own reaction to the contact — the knock-forward and the shove out of the hero's
+    // line — already lives in traffic.js (the `check` shunt) and stays there.
+    if (trafficBodies) {
+      for (const o of trafficBodies()) {
+        const ofx = Math.cos(o.yaw), ofz = -Math.sin(o.yaw);
+        const along = Math.abs(ofx) > 0.5;   // body length along world x?
+        // A wrecked body's velocity is not along its heading (it slides and spins freely);
+        // traffic.js publishes it as (wvx, wvz). ponytail: its box is still tested with the
+        // nearest-axis extents, good to ~a half-width at 45 deg of spin — swap for a
+        // rotated-box test if wreck contacts ever read as snaggy.
+        const bvx = o.wrecked ? o.wvx : ofx * o.speed;
+        const bvz = o.wrecked ? o.wvz : ofz * o.speed;
+        if (hitCarBody(h, o.pos.x, o.pos.z,
+          along ? o.halfLen : o.halfWid, along ? o.halfWid : o.halfLen, bvx, bvz, o)) return true;
+      }
+    }
+    // PARKED CARS: world.js's baked kerb population. Same contact, zero velocity, and no `o`
+    // to react — the bodies are sealed InstancedMeshes, so the car itself neither moves nor
+    // wrecks; the hero side (shunt, severity, wreck, impact burst) all still applies.
+    for (const b of parkedBodies) {
+      if (b.gone) continue;   // promoted to a live traffic wreck; that body owns the contact now
+      const along = Math.abs(b.fx) > 0.5;
+      if (hitCarBody(h, b.x, b.z,
+        along ? b.halfLen : b.halfWid, along ? b.halfWid : b.halfLen, 0, 0, b)) return true;
     }
     const outX = Math.abs(state.pos.x) > bounds, outZ = Math.abs(state.pos.z) > bounds;
     if (outX || outZ) {
@@ -897,7 +1108,10 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     const fzFront = Math.max(0.1 * fzFront0, fzFront0 - transfer);
     const fzRear = Math.max(0.1 * fzRear0, fzRear0 + transfer);
     const hbCut = lerp(TUNE.handbrakeMu, TUNE.handbrakeMuHigh, clamp(sn, 0, 1) ** 3);
-    const muRear = TUNE.muRear * (handbrake ? hbCut : 1);
+    // Surface grip multiplies the CAPS only. See the SURFACES block for why the yaw demand at
+    // `aLatMax` below is deliberately left on the tarmac figures.
+    const muRear = TUNE.muRear * (handbrake ? hbCut : 1) * surfGrip;
+    const muFront = TUNE.muFront * surfGrip;
 
     // ---- longitudinal force demand ----------------------------------------------------------
     const kick = state.boostKick;
@@ -932,7 +1146,7 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     let fxFront = m * aDrive * (1 - TUNE.driveSplitRear)
       - brakeDemand * m * (1 - TUNE.brakeSplitRear);
     const fxRearCap = TUNE.absHold * muRear * fzRear;
-    const fxFrontCap = TUNE.absHold * TUNE.muFront * fzFront;
+    const fxFrontCap = TUNE.absHold * muFront * fzFront;
     fxRear = clamp(fxRear, -fxRearCap, fxRearCap);
     fxFront = clamp(fxFront, -fxFrontCap, fxFrontCap);
 
@@ -985,8 +1199,8 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     const vRef = Math.max(av, 0.6);
     const alphaF = Math.atan2(state.vLat + a * state.yawRate, vRef) - delta;
     const alphaR = Math.atan2(state.vLat - b * state.yawRate, vRef);
-    const satFront = TUNE.muFront / TUNE.tyreStiff, satRear = muRear / TUNE.tyreStiff;
-    const fyFrontCap = latCapacity(TUNE.muFront, fzFront, fxFront, alphaF, satFront);
+    const satFront = muFront / TUNE.tyreStiff, satRear = muRear / TUNE.tyreStiff;
+    const fyFrontCap = latCapacity(muFront, fzFront, fxFront, alphaF, satFront);
     const fyRearCap = latCapacity(muRear, fzRear, fxRear, alphaR, satRear);
     const fyFront = clamp(-TUNE.tyreStiff * fzFront * alphaF, -fyFrontCap, fyFrontCap);
     const fyRear = clamp(-TUNE.tyreStiff * fzRear * alphaR, -fyRearCap, fyRearCap);
@@ -1063,7 +1277,7 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
     // vector rather than dumped entirely onto the longitudinal axis. On a straight the two are the
     // same thing; at 45 deg of slip, charging all of it to the longitudinal axis over-brakes the
     // car by 1/cos(45) and leaves the sideways component undamped.
-    const aResist = TUNE.coastDecel + CD * gv * gv + scrub;
+    const aResist = TUNE.coastDecel + surfRoll + CD * gv * gv + scrub;
     const dirL = gv > 0.1 ? v / gv : Math.sign(v || 1);
     const dirS = gv > 0.1 ? state.vLat / gv : 0;
     // Longitudinal force the tyres and the air actually apply. This, NOT dv/dt in the rotating
@@ -1525,7 +1739,12 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
       state.boost = 1; state.boosting = false; state.boostBlend = 0; state.boostKick = 0;
       state.boostDenied = 0; boostPrev = false;
       state.earnFeed.length = 0; state.earnMult = 1;
-      earnChainT = 1e9; driftEarnAcc = 0; dangerEarnAcc = 0;
+      earnChainT = 1e9; dangerEarnAcc = 0;
+      // The T12 drift-distance display is live state, so it has to be cleared here too: without
+      // this, pressing R mid-slide left the counter armed and the next drift resumed from the
+      // abandoned total instead of from zero.
+      state.driftMetres = 0; state.driftFeedActive = false;
+      state.burnouts = 0; state.burnoutFired = 0; state.burnoutT = 0;
       state.crashed = false; state.vy = 0; state.airborne = false; state.distance = 0;
       state.vLat = 0; state.yawRate = 0; state.slipAngle = 0; state.drifting = false;
       state.chain = 0; state.impact = 0; state.accelG = 0; state.eventEarn = 0;
@@ -1553,6 +1772,42 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
      * AS SHIPPED THIS IS UNJOINED and the only earn path in play is drift. Say so in any measurement.
      */
     setEventSource(fn) { eventSource = typeof fn === 'function' ? fn : null; },
+
+    /**
+     * Give collide() the live traffic bodies. `fn` returns traffic.js's `vehicles` array
+     * ({pos, yaw, speed, halfLen, halfWid}); a getter rather than the array itself so physics
+     * never holds a stale reference across a traffic.reset(). main.js wires it:
+     * `physics.setTrafficBodies(() => traffic.vehicles)`.
+     */
+    setTrafficBodies(fn) { trafficBodies = typeof fn === 'function' ? fn : null; },
+
+    /**
+     * Called once per traffic contact entry edge with {x, z, dirX, dirZ, sev, rel}: the
+     * contact point, the outgoing (tangential) direction, the 0..1 severity and the
+     * relative closing speed. Push, not a queue, same shape as traffic's pass listener:
+     * the consumer is cosmetic (impact FX / audio) and must never affect the sim.
+     */
+    setTrafficHitListener(fn) { onTrafficHit = typeof fn === 'function' ? fn : null; },
+
+    /**
+     * The baked kerb population (world.parkedCars): collidable but sealed — the hero takes
+     * the full scrape/hit/wreck contact, the parked car itself cannot move or deform.
+     */
+    setParkedBodies(list) { parkedBodies = Array.isArray(list) ? list : []; },
+
+    /**
+     * T4. Where the surface classes live. `fn(x, z)` returns a key into SURFACES; world.js exports
+     * `surfaceAt` for exactly this. Injected rather than imported so physics.js keeps knowing
+     * nothing about the world layout, the same way blocks and parked bodies arrive.
+     */
+    setSurfaceQuery(fn) { surfaceQuery = typeof fn === 'function' ? fn : null; },
+
+    /**
+     * T13. The burnout count if one completed since the last call, else 0. CLEARED ON READ, the
+     * same contract as drainWreck(): a banner and a sound are one-shots, and a flag that stays set
+     * fires them every frame.
+     */
+    drainBurnout() { const n = state.burnoutFired; state.burnoutFired = 0; return n; },
 
     /**
      * A wreck-grade contact, or null; CLEARED ON READ. physics.js cannot start the crash cinematic
@@ -1620,7 +1875,22 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
         input.brake = state.speed > vSafe * 1.05 ? 0.55 : 0;
       }
 
+      // ---- surface (T4) ---------------------------------------------------------------------
+      // Sampled ONCE PER FRAME, not once per substep. The query is four comparisons, but the car
+      // covers at most 1.3 m in a 60 Hz frame at vMax, so sampling it four times inside a step
+      // buys nothing a 6/s blend would not smooth away anyway. Cost measured at 0.0008 ms/frame.
+      if (surfaceQuery) {
+        const s = SURFACES[surfaceQuery(state.pos.x, state.pos.z)] || SURFACES.tarmac;
+        state.surface = s === SURFACES.tarmac ? 'tarmac' : 'dirt';
+        surfGrip = damp(surfGrip, s.grip, SURFACE_BLEND, dt);
+        surfRoll = damp(surfRoll, s.roll, SURFACE_BLEND, dt);
+      }
+      // 0..1, how far OFF tarmac the car currently is. The HUD, audio and the boost earn all read
+      // this rather than the class name, because the blend is the thing that has to be smooth.
+      state.offRoad = clamp((1 - surfGrip) / (1 - SURFACES.dirt.grip), 0, 1);
+
       const throttle = clamp(input.throttle, -1, 1);
+      state.grind = 0;   // re-asserted by any held contact this tick (noteGrind)
 
       // ---- boost economy ---------------------------------------------------------------------
       // PUBLISHED: a Speed boost bar is usable only when COMPLETELY full. So the button ARMS a
@@ -1646,7 +1916,10 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
         : Math.max(0, state.boostKick - dt * 4);
       state.boostDenied = Math.max(0, state.boostDenied - dt * 2.5);   // ~0.4 s flash
 
-      const driftAmount = clamp(Math.abs(state.slipAngle) / TUNE.slipRef, 0, 1);
+      // Only a FORWARD drift earns: reversing with the wheel cranked reads as a huge slip
+      // angle, so without the gate you could sit in a circle in reverse and farm the bar.
+      const driftAmount = state.speed > 1
+        ? clamp(Math.abs(state.slipAngle) / TUNE.slipRef, 0, 1) : 0;
 
       // ---- EVENT EARN. Paid whether or not the player is boosting, because in Paradise a near
       // miss taken mid-burn feeds a chain. Defensive about the payload on purpose: traffic.js is a
@@ -1654,6 +1927,27 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
       // tick would take the whole game down. An unknown type is worth nothing rather than being an
       // error, so a future 'air' or 'takedown' event costs a tuning line here and not a crash.
       state.earnFeed.length = 0;   // feed is per-tick; consumers read between steps
+      // Display distance uses the exact full-drift threshold documented by boostEarnDrift. Ground
+      // is the true velocity magnitude; speed is only the longitudinal component and under-counts
+      // a slide. One live feed record updates one HUD row, with a final record on the exit edge.
+      const driftActive = Math.abs(state.slipAngle) >= TUNE.slipRef;
+      const driftWasActive = state.driftFeedActive === true;
+      if (driftActive) {
+        if (!driftWasActive) state.driftMetres = 0;
+        state.driftMetres = (state.driftMetres || 0) + state.ground * dt;
+        state.driftFeedActive = true;
+        const feed = state.driftDistanceFeed || (state.driftDistanceFeed = { type: 'drift' });
+        feed.metres = state.driftMetres;
+        feed.active = true;
+        state.earnFeed.push(feed);
+      } else if (driftWasActive) {
+        const feed = state.driftDistanceFeed || (state.driftDistanceFeed = { type: 'drift' });
+        feed.metres = state.driftMetres || 0;
+        feed.active = false;
+        state.earnFeed.push(feed);
+        state.driftFeedActive = false;
+        state.driftMetres = 0;
+      }
       earnChainT += dt;
       if (earnChainT >= TUNE.earnChainWindow) state.earnMult = 1;
       if (eventSource) {
@@ -1686,18 +1980,42 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
         }
       }
 
+      // ---- burnout chain expiry (T13) ---------------------------------------------------------
+      // WHAT BREAKS THE CHAIN, stated here because the task asks for the rule to be written down:
+      //   1. a crash. A wreck ends everything the player had going, as it does for the drift chain.
+      //   2. letting the refilled bar sit unspent for BURNOUT_CHAIN_WINDOW seconds. "Consecutive"
+      //      has to mean something; without a window, a burnout on one side of the map and another
+      //      ten minutes later would read as X2, which is not what a multiplier is for.
+      // The timer only runs once a chain exists, and it is reset at each burnout above. Note it is
+      // measured from the LAST BURNOUT and not from the last press: a player who is mid-burn when
+      // the window would expire has already started spending, and taking the chain away underneath
+      // a burn in progress is the one case that would feel arbitrary.
+      if (state.burnouts > 0) {
+        state.burnoutT += dt;
+        if (state.burnoutT > BURNOUT_CHAIN_WINDOW && !boosting) state.burnouts = 0;
+      }
+      if (state.crashed) { state.burnouts = 0; state.burnoutT = 0; }
+
       if (boosting) {
         state.boost = clamp(state.boost - dt / TUNE.boostDuration, 0, 1);
         state.chain += driftAmount * dt;
         if (state.boost <= 0) {
-          if (state.chain >= TUNE.chainDriftNeeded) {
-            state.boost = 1;            // Burnout Chain: refilled outright, the chain continues
-            state.chain = 0;
-          } else {
-            state.boost = TUNE.burnoutRefill;   // a burnout refills a portion, and the run ends
-            state.chain = 0;
-            boostLatch = false;
-          }
+          // A COMPLETED FULL-BAR BURN, by construction: boostLatch only arms at boost >= 0.999 and
+          // clears the moment the button is released, so reaching empty while `boosting` cannot
+          // happen any other way. Releasing early therefore neither counts nor refills, which is
+          // exactly the rule T13 asks for, and it needs no extra state to enforce.
+          state.burnouts += 1;
+          state.burnoutT = 0;
+          state.burnoutFired = state.burnouts;   // read and cleared by main.js, see drainBurnout()
+          // T13: a full-bar burn now refills to 1 UNCONDITIONALLY. The published behaviour is that
+          // it refills a PORTION (hence burnoutRefill 0.32, kept below only as the record of what
+          // was overruled); the user was shown that and chose the full refill anyway.
+          state.boost = 1;
+          // The Burnout Chain keeps its own meaning: it is what lets the run CONTINUE, i.e. the
+          // latch survives, so the player keeps boosting straight through without re-pressing.
+          // Without the drift it is still a burnout and still a full tank, the burn just ends.
+          if (state.chain < TUNE.chainDriftNeeded) boostLatch = false;
+          state.chain = 0;
         }
       } else {
         state.chain = 0;
@@ -1707,16 +2025,16 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
         // Speed only earns in the ONCOMING LANE (input.oncoming, computed by traffic.js from
         // the road network) - raw speed on your own side is just driving.
         const dangerEarn = input.oncoming ? TUNE.boostEarnDanger * danger * dt : 0;
-        const earn = TUNE.boostEarnCruise * (0.35 + 0.65 * sn) * dt + driftEarn + dangerEarn;
+        // Off-road still earns, at half rate at full off-road blend (T4). Only the CONTINUOUS
+        // earns are cut: near misses, oncoming and checks are paid where they happen, and those
+        // all happen against traffic, which is on the road by construction.
+        const earn = (TUNE.boostEarnCruise * (0.35 + 0.65 * sn) * dt + driftEarn + dangerEarn)
+          * (1 - OFFROAD_EARN_CUT * state.offRoad);
         state.boost = clamp(state.boost + earn, 0, 1);
-        // Passive earn is continuous, so it pops a feed entry per banked earnChunk instead of
-        // per tick - "DRIFT +2%" every couple of seconds of sliding, not 120 popups a second.
-        driftEarnAcc += driftEarn;
+        // Speed earn is continuous, so it pops a feed entry per banked earnChunk instead of per
+        // tick. Drift display feedback is the live metres record emitted above; its boost earn
+        // remains the unchanged time-based driftEarn calculation.
         dangerEarnAcc += dangerEarn;
-        if (driftEarnAcc >= TUNE.earnChunk) {
-          state.earnFeed.push({ type: 'drift', mult: 1, earn: TUNE.earnChunk });
-          driftEarnAcc -= TUNE.earnChunk;
-        }
         if (dangerEarnAcc >= TUNE.earnChunk) {
           state.earnFeed.push({ type: 'speeding', mult: 1, earn: TUNE.earnChunk });
           dangerEarnAcc -= TUNE.earnChunk;

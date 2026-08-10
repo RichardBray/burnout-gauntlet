@@ -22,6 +22,43 @@ export const LAYOUT = {
   walkW: 7.0,         // pavement depth between the kerb and the building line
 };
 
+// ---- surface classification (T4) -------------------------------------------------------------
+// Which surface the car is standing on, answered from LAYOUT rather than from a raycast. The road
+// network IS the grid, so this is a couple of comparisons against the nearest grid line and one
+// against the interstate ribbon: no geometry query, no per-frame allocation, no dependence on
+// anything world.js built. physics.js takes it as an injected function so it never imports us.
+//
+// PAVED means "the player is not being punished here". That is deliberately WIDER than the painted
+// road: the ribbon is +-roadW/2, the paved shoulder runs to 11.6 m and the kerb face stands at
+// 13 m (see the parked-rank block below), and the acceptance criterion is that clipping a kerb or
+// cutting a junction is still tarmac. So the whole paved corridor out to the kerb face counts, and
+// a junction is covered for free because it is the intersection of two corridors.
+const PAVED_HALF = 13.0;              // m from a road centreline to the kerb face
+const HIGHWAY_HALF = LAYOUT.highwayW / 2 + 2.2;   // to the guardrail line at world.js:2804
+
+/**
+ * @returns {'tarmac'|'dirt'} the surface class at a world position.
+ *
+ * ONLY TWO CLASSES EXIST TODAY, and that is a property of the world, not a shortcut. The ground is
+ * a single flat plane (`groundMat`, one colour, one roughness) — there is no grass, no sand and no
+ * soil anywhere in the tree to classify. Adding 'grass'/'sand' rows to the table in physics.js
+ * before that terrain exists would be configuration nothing can ever return. When T3's map brings
+ * real terrain, this function grows the classes and SURFACES grows the matching rows; nothing
+ * else has to change, because every caller already switches on the returned key.
+ */
+export function surfaceAt(x, z) {
+  if (Math.abs(z - LAYOUT.highwayZ) <= HIGHWAY_HALF) return 'tarmac';
+  const EX = LAYOUT.extent;
+  // A grid road along Z is drivable only within the network's extent, and vice versa.
+  if (Math.abs(z) <= EX) {
+    for (const g of LAYOUT.grid) if (Math.abs(x - g) <= PAVED_HALF) return 'tarmac';
+  }
+  if (Math.abs(x) <= EX) {
+    for (const g of LAYOUT.grid) if (Math.abs(z - g) <= PAVED_HALF) return 'tarmac';
+  }
+  return 'dirt';
+}
+
 // ---------------------------------------------------------------------------
 // paths
 // ---------------------------------------------------------------------------
@@ -2142,6 +2179,20 @@ export function createWorld(scene, { rng, roadKit }) {
   const lampPositions = [];
   const lamps = new THREE.Group();
   group.add(lamps);
+  // KNOCKABLE POLES. Every free-standing pole (street lamp, traffic light) is recorded here
+  // with its baked instance indices; polefall.js hides the baked pole on contact and animates
+  // a dynamic falling copy. The hero's car is deliberately unaffected by these.
+  const poles = [];
+  const hidePoles = (used) => () => {
+    dummy.rotation.order = 'XYZ';
+    dummy.position.set(0, -1000, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1e-6, 1e-6, 1e-6);
+    dummy.updateMatrix();
+    dummy.rotation.order = 'YZX';
+    for (const [m, i] of used) { m.setMatrixAt(i, dummy.matrix); m.instanceMatrix.needsUpdate = true; }
+  };
+
   const slPole = inst(new THREE.CylinderGeometry(0.11, 0.17, 1, 8), poleMat, 400, { recv: false });
   const slArm = inst(boxGeo, poleMat, 400, { recv: false });
   const slHead = inst(boxGeo, darkMat, 400, { recv: false });
@@ -2149,18 +2200,31 @@ export function createWorld(scene, { rng, roadKit }) {
   lamps.add(slPole, slArm, slHead, slBulb);
 
   function streetLight(x, z, rotY) {
+    // Record this lamp's instances so hide() can take the baked pole out of the draw when
+    // the hero knocks it down (lampfall.js swaps in a dynamic falling copy).
+    const used = [];
+    const rec = (m) => { if (m.count < m.userData.cap) used.push([m, m.count]); };
+    rec(slPole);
     push(slPole, x, 0.2 + 4.3, z, rotY, 0, 1, 8.6, 1);
     const ax = Math.cos(rotY), az = -Math.sin(rotY);
+    rec(slArm);
     push(slArm, x + ax * 1.2, 8.7, z + az * 1.2, rotY, 0, 2.4, 0.16, 0.16);
+    rec(slHead);
     push(slHead, x + ax * 2.3, 8.56, z + az * 2.3, rotY, 0, 1.15, 0.24, 0.55);
     dummy.position.set(x + ax * 2.3, 8.42, z + az * 2.3);
     dummy.rotation.set(-Math.PI / 2, rotY, 0);
     dummy.scale.set(0.98, 0.46, 1);
     dummy.updateMatrix();
-    if (slBulb.count < slBulb.userData.cap) { slBulb.setMatrixAt(slBulb.count, dummy.matrix); slBulb.count++; }
+    if (slBulb.count < slBulb.userData.cap) {
+      used.push([slBulb, slBulb.count]);
+      slBulb.setMatrixAt(slBulb.count, dummy.matrix); slBulb.count++;
+    }
     dummy.rotation.order = 'YZX';
     lampPositions.push(new THREE.Vector3(x + ax * 2.3, 8.2, z + az * 2.3));
     shadowAt(x, z, 0.24, 1.5, 0.9);
+    // ponytail: the night light wash (lampPositions) keeps shining from a felled lamp's old
+    // spot — a fallen pole that still lights the street. Fix if it ever reads wrong at night.
+    poles.push({ x, z, rotY, kind: 'lamp', hit: false, hide: hidePoles(used) });
   }
   // dummy.rotation.set with an X component needs the default order; restore after
   dummy.rotation.order = 'XYZ';
@@ -2186,18 +2250,25 @@ export function createWorld(scene, { rng, roadKit }) {
   const signalLights = [];
 
   function trafficLight(x, z, ry) {
+    const used = [];
+    const rec = (m) => { if (m.count < m.userData.cap) used.push([m, m.count]); };
+    rec(tlPole);
     push(tlPole, x, 0.2 + 3.4, z, ry, 0, 1, 6.8, 1);
     const ax = Math.cos(ry), az = -Math.sin(ry);
+    rec(tlArm);
     push(tlArm, x + ax * 2.6, 6.75, z + az * 2.6, ry, 0, 5.4, 0.18, 0.18);
     const hx = x + ax * 4.9, hz = z + az * 4.9;
+    rec(tlHead);
     push(tlHead, hx, 6.05, hz, ry, 0, 0.52, 1.5, 0.44);
     const cols = [0xd82a1e, 0xe8a41c, 0x1fd05a];
     for (let i = 0; i < 3; i++) {
       const ly = 6.55 - i * 0.5;
+      rec(tlLens);
       push(tlLens, hx - Math.sin(ry) * 0.26, ly, hz - Math.cos(ry) * 0.26, 0, 0, 0.30, 0.30, 0.30, cols[i]);
     }
     signalLights.push(new THREE.Vector3(hx, 6.05, hz));
     shadowAt(x, z, 0.24, 1.8, 0.9);
+    poles.push({ x, z, rotY: ry, kind: 'signal', hit: false, hide: hidePoles(used) });
   }
   for (const x of G) {
     for (const z of G) {
@@ -2207,35 +2278,20 @@ export function createWorld(scene, { rng, roadKit }) {
   }
   seal(tlPole, tlArm, tlHead, tlLens);
 
-  // ---- overhead wires (they cast their own thin shadows) --------------------
-  const wireMat = patchAtmo(new THREE.MeshStandardMaterial({
-    color: 0x14151a, roughness: 0.9, metalness: 0.1,
-  }), atmo, 0.0);
-  const wireMesh = inst(boxGeo, wireMat, 2000, { recv: false });
-  function wire(x0, z0, x1, z1, y, sag) {
-    const segs = 4;
-    const dx = x1 - x0, dz = z1 - z0;
-    const len = Math.hypot(dx, dz);
-    const ry = Math.atan2(dx, dz);
-    for (let i = 0; i < segs; i++) {
-      const t0 = i / segs, t1 = (i + 1) / segs;
-      const y0 = y - sag * Math.sin(t0 * Math.PI);
-      const y1 = y - sag * Math.sin(t1 * Math.PI);
-      const mx = x0 + dx * (t0 + t1) / 2, mz = z0 + dz * (t0 + t1) / 2;
-      const sl = len / segs;
-      const rz = Math.atan2(y1 - y0, sl);
-      push(wireMesh, mx, (y0 + y1) / 2, mz, ry + Math.PI / 2, rz,
-        Math.hypot(sl, y1 - y0) * 1.02, 0.10, 0.10);
-    }
-  }
-  for (const z of G) {
-    for (let x = -EX + 30; x <= EX; x += 62) {
-      wire(x, z + HALF + 3.0, x, z - HALF - 3.0, 9.4, 1.1);
-      wire(x, z + HALF + 3.0, x + 62, z + HALF + 3.0, 8.9, 1.4);
-      wire(x + 31, z - HALF - 3.0, x + 93, z - HALF - 3.0, 8.6, 1.4);
-    }
-  }
-  seal(wireMesh);
+  // ---- overhead wires: DELETED, T2, 2026-08-06 ------------------------------
+  // They were strung from grid maths that had nothing to do with where the lamps
+  // actually stand, so they attached to no pole at either end: lamps sit at
+  // `HALF + 2.4` with pole tops at y 8.8, the wires ran at `HALF + 3.0` and y
+  // 8.6/8.9/9.4 — 0.6 m to the side of the pole line, and the tallest run 0.6 m
+  // ABOVE the poles it was nominally strung between. The along-road runs also
+  // overshot the pole loop by 62 m and 93 m, leaving cut ends hanging over empty
+  // ground; that is what the user saw in `wet-night-asphalt` against open sky.
+  //
+  // Repairing them (draw from `lampPositions`, stop at the last pole) was offered
+  // and the user chose deletion. If they ever come back, strand them off the
+  // recorded lamp positions and not off the grid, or they will drift apart again.
+  // The cost of losing them is the thin wire shadows that `reference/INDEX.md`
+  // lists for `daytime-downtown-01`; nothing else referenced them.
 
   // ---- street props on the sidewalk perimeter -------------------------------
   const hydMat = patchAtmo(new THREE.MeshStandardMaterial({
@@ -2463,7 +2519,7 @@ export function createWorld(scene, { rng, roadKit }) {
   // the reference stills. The stills are a regression gate now, not a target, and a person who
   // has driven the city outranks a still that cannot be driven. If it does read empty, raise
   // this rather than reintroducing a second population.
-  const NPC_DENSITY = 0.32;  // was 0.40; -20% parked/stationary population on user request
+  const NPC_DENSITY = 0.16;  // was 0.32; -50% parked/stationary population on user request
 
   let parkPop = 'rank';
   const parkCounts = { rank: 0, queue: 0, culled: 0 };
@@ -2479,8 +2535,14 @@ export function createWorld(scene, { rng, roadKit }) {
     parkCounts[parkPop]++;
     const col = rngPick(R, carColors);
     const fx = Math.cos(ry), fz = -Math.sin(ry);      // unit forward for this yaw
-    const at = (m, d, y, sx, sy, sz, c) =>
+    // Every instance this car owns, so hide() below can take the baked body out of the
+    // draw when traffic.js promotes it to a live (shoved/wrecked) pool car after a hit.
+    const used = [];
+    const rec = (m) => { if (m.count < m.userData.cap) used.push([m, m.count]); };
+    const at = (m, d, y, sx, sy, sz, c) => {
+      rec(m);
       push(m, x + fx * d, CAR_Y + y, z + fz * d, ry, 0, sx, sy, sz, c);
+    };
     const van = R() < 0.16;
     if (van) {
       at(carBody, 0.00, 0.86, 4.90, 1.12, 1.92, col);   // slab side, 0.30 - 1.42
@@ -2512,6 +2574,7 @@ export function createWorld(scene, { rng, roadKit }) {
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         if (carWheel.count < carWheel.userData.cap) {
+          used.push([carWheel, carWheel.count]);
           carWheel.setMatrixAt(carWheel.count, dummy.matrix); carWheel.count++;
         }
       }
@@ -2527,9 +2590,29 @@ export function createWorld(scene, { rng, roadKit }) {
     // `fx`/`fz` are stored rather than the yaw so a consumer does not repeat the trig, and
     // the LATERAL axis is (fz, -fx) - the same convention the wheel placement above uses.
     parkedBodies.push({
-      x, z, fx, fz,
+      x, z, fx, fz, van, col,
       halfLen: van ? 2.45 : 2.20,
       halfWid: van ? 0.96 : 0.91,
+      // Take this car's baked instances out of the draw (traffic.js calls it when the car is
+      // promoted to a live pool slot after a hit). ponytail: the baked ground shadow stays
+      // where the car was parked — it reads as a stain once the body has been knocked away.
+      hide() {
+        dummy.position.set(0, -1000, 0);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1e-6, 1e-6, 1e-6);
+        dummy.updateMatrix();
+        // The chunk cut at the bottom of this file re-homes every baked instance into a
+        // `pool:chunk` copy and zeroes the source pool, so the [m, i] recorded at bake time
+        // points at a mesh that no longer draws. chunkRemap says where the instance went;
+        // writing to the source was the bug that left a phantom parked car on screen
+        // (visible, no collider) while its promoted wreck slid away.
+        for (const [m, i] of used) {
+          const r = chunkRemap.get(m);
+          const [tm, ti] = (r && r.get(i)) || [m, i];
+          tm.setMatrixAt(ti, dummy.matrix);
+          tm.instanceMatrix.needsUpdate = true;
+        }
+      },
     });
   }
   // Parking geometry, all measured off the road centreline:
@@ -2955,6 +3038,10 @@ export function createWorld(scene, { rng, roadKit }) {
   // CHUNK is a real trade and was measured, not guessed: smaller cells cull more triangles and
   // cost more draw calls (one per occupied cell per pool). See the verdict for the sweep.
   let chunkStats = null;
+  // (source mesh -> (source index -> [chunk mesh, chunk index])), filled by the chunk cut
+  // below. Any code that edits a baked instance after boot must route through this, or it
+  // edits a pool that no longer draws. Currently the only such editor is parkedCar().hide().
+  const chunkRemap = new Map();
   const CHUNK = 200;
   // Below this many instances a pool is left exactly as it was. A 60-instance pool cannot pay
   // back the extra draw calls chunking it would add, and the whole point is to spend calls
@@ -3009,8 +3096,9 @@ export function createWorld(scene, { rng, roadKit }) {
           // elements[12]/[14] are the translation x/z of a column-major mat4.
           const key = `${Math.floor(_m.elements[12] / CHUNK)},${Math.floor(_m.elements[14] / CHUNK)}`;
           let b = cells.get(key);
-          if (!b) cells.set(key, b = { mats: [], cols: [] });
+          if (!b) cells.set(key, b = { mats: [], cols: [], refs: [] });
           b.mats.push(_m.clone());
+          b.refs.push([src, i]);
           // A source with no instanceColor in a bucket where another source has one must
           // contribute white, or its instances would come out black.
           if (anyColor) {
@@ -3030,6 +3118,13 @@ export function createWorld(scene, { rng, roadKit }) {
         for (let k = 0; k < cell.mats.length; k++) {
           im.setMatrixAt(k, cell.mats[k]);
           if (anyColor) im.setColorAt(k, cell.cols[k]);
+          // Where this source instance now draws from, so a later per-instance edit
+          // (parkedCar's hide()) can land on the copy that is actually on screen: the
+          // source pool below gets count = 0, so writing to it changes nothing visible.
+          const [sm, si] = cell.refs[k];
+          let r = chunkRemap.get(sm);
+          if (!r) chunkRemap.set(sm, r = new Map());
+          r.set(si, [im, k]);
         }
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -3075,7 +3170,7 @@ export function createWorld(scene, { rng, roadKit }) {
     group, LAYOUT, paths, blocks, buildings, neons, lampPositions, lamps,
     buildingMats, roadKit, atmo, towers,
     // The STATIONARY vehicle population, split by mechanism. traffic.js owns the moving one.
-    carKit, parkedCounts: parkCounts, parkedCars: parkedBodies,
+    carKit, parkedCounts: parkCounts, parkedCars: parkedBodies, poles,
     /** What the spatial chunking pass did, so a harness can assert it actually ran. */
     chunkStats,
     // ---- OBJECTS THE SSAO NORMAL/DEPTH PREPASS MUST NOT SEE -------------------------------

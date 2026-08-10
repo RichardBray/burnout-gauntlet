@@ -44,19 +44,34 @@ const SPEED_OF_SOUND = 343;
 // ---------------------------------------------------------------------------
 function makeNoop() {
   const f = () => {};
-  return {
+  // This used to hand-list every method, and it drifted: `horn()` was added to the real
+  // api and not to the shim, so every headless boot threw "audio.horn is not a function"
+  // mid-tick. index.html swallows boot errors into a hidden #err div, so the symptom was
+  // `tools/shot.mjs` timing out on daytime-downtown and hud-overlay with no error at all.
+  // A Proxy answers any name with a no-op, so the shim cannot fall behind the api again.
+  // Only the members whose RETURN VALUE is load-bearing are spelled out.
+  const known = {
     get running() { return false; },
     get suspended() { return true; },
     get ctx() { return null; },
     ready: Promise.resolve(false),
     enabled: false,
-    start: f, stop: f, update: f, crash: f, pass: f, gearShift: f, boostHit: f,
     // Same shape as the real api: -1 means "nothing was built". main.js calls this at boot.
     prewarm: () => -1,
-    setSpace: f, setListener: f, setEnabled: f, setVolume: f, getVolume: () => 0,
-    addRival: () => null, updateRival: f, removeRival: f,
+    getVolume: () => 0,
+    addRival: () => null,
     info: () => ({ mode: 'noop', running: false, state: 'closed', space: 'open', samples: 0, rivals: 0, sampleRate: 0 }),
   };
+  return new Proxy(known, {
+    get(t, k) {
+      if (k in t) return t[k];
+      // Never answer `then` with a function: that makes the shim thenable and any
+      // `await audio` would hang forever. Same for probes like Symbol.toPrimitive.
+      if (typeof k === 'symbol' || k === 'then') return undefined;
+      return f;
+    },
+    has: () => true,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,11 +1093,18 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
 
     return {
       out,
-      set(now, { slip, brake, handbrake, speed01, wet }) {
+      set(now, { slip, brake, handbrake, speed01, wet, offRoad = 0 }) {
         const lock = clamp(Math.max(slip, brake * 0.75, handbrake ? 0.85 : 0), 0, 1);
         const moving = clamp(speed01 * 3, 0, 1);
+        // OFF-ROAD (T4) is a reshaping of this same voice, not a new one. Two changes, and both
+        // are what the physical difference actually is: loose ground cannot squeal, because the
+        // screech is a tarmac stick-slip cycle and there is nothing for the tread to stick to; and
+        // the rolling roar gets louder and much broader, because the tyre is throwing grit rather
+        // than rolling on a smooth surface. Doing it here rather than as a separate bus means one
+        // set of nodes, one ramp, and no crossfade to click at the kerb.
+        const off = clamp(offRoad, 0, 1);
         // squeal only past the grip threshold, and standing water kills it
-        const squeal = clamp((lock - 0.22) / 0.6, 0, 1) * moving * (1 - wet * 0.55);
+        const squeal = clamp((lock - 0.22) / 0.6, 0, 1) * moving * (1 - wet * 0.55) * (1 - off * 0.9);
         ramp(scrubG.gain, (lock * 2.0 + wet * moving * 0.34) * moving, now, 0.05);
         ramp(scrubF.frequency, 400 + lock * 500 + speed01 * 300, now, 0.06);
         ramp(sqG.gain, squeal * squeal * 8.0, now, 0.05);
@@ -1091,8 +1113,9 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
         ramp(f1.frequency, 640 + lock * 160 + speed01 * 120, now, 0.07);
         ramp(f2.frequency, 1500 + lock * 380, now, 0.07);
         ramp(warb.frequency, 4.5 + lock * 9, now, 0.1);
-        ramp(rollG.gain, moving * (0.10 + speed01 * 0.16), now, 0.08);
-        ramp(rollF.frequency, 90 + speed01 * 190, now, 0.1);
+        ramp(rollG.gain, moving * (0.10 + speed01 * 0.16) * (1 + off * 1.6), now, 0.08);
+        ramp(rollF.frequency, 90 + speed01 * 190 + off * 260, now, 0.1);
+        ramp(rollF.Q, 0.9 - off * 0.55, now, 0.1);
       },
     };
   }
@@ -1747,6 +1770,68 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
     },
 
     /**
+     * T13. A completed full-bar burnout: the bar emptied and came straight back. Deliberately a
+     * bigger, dirtier gesture than boostReady()'s polite chime, because it has to be audible over
+     * a boosting engine and it is the reward, not a notification.
+     *
+     * Three layers, all from nodes this file already builds: a filtered noise WHOOSH swept up as
+     * the intake gulp, a low saw THUMP for the body, and a rising perfect-fifth pair an octave
+     * over boostReady's so the two read as related events rather than unrelated beeps. `n` is the
+     * chain count and shifts the fifth up a tone per step (capped), so X3 is audibly hotter than
+     * X1 without a second sound design.
+     */
+    burnout(n = 1) {
+      if (!running) return;
+      const now = ctx.currentTime;
+      const step = Math.min(4, Math.max(1, Math.round(n))) - 1;
+      const dest = busFx.input;
+
+      const whoosh = loopNoise(false, null, 1.0);
+      const wf = mkFilt('bandpass', 400, 1.1);
+      const wg = mkGain(1e-4, wf);
+      whoosh.gain.connect(wg);
+      wf.connect(dest);
+      wf.frequency.setValueAtTime(320, now);
+      wf.frequency.exponentialRampToValueAtTime(2400, now + 0.34);
+      wg.gain.exponentialRampToValueAtTime(0.5, now + 0.03);
+      wg.gain.exponentialRampToValueAtTime(1e-4, now + 0.42);
+
+      const thump = ctx.createOscillator();
+      thump.type = 'sawtooth';
+      const tg = mkGain(1e-4, dest);
+      thump.frequency.setValueAtTime(120, now);
+      thump.frequency.exponentialRampToValueAtTime(48, now + 0.20);
+      tg.gain.exponentialRampToValueAtTime(0.55, now + 0.012);
+      tg.gain.exponentialRampToValueAtTime(1e-4, now + 0.34);
+      thump.connect(tg);
+      thump.start(now); thump.stop(now + 0.36);
+      thump.onended = () => { try { thump.disconnect(); } catch (e) { /* noop */ } };
+
+      const semis = Math.pow(2, step * 2 / 12);
+      const cg = mkGain(1e-4, dest);
+      cg.gain.exponentialRampToValueAtTime(0.6, now + 0.02);
+      cg.gain.exponentialRampToValueAtTime(1e-4, now + 0.50);
+      for (const [f0, f1, dly] of [[392, 587, 0.02], [784, 1175, 0.10]]) {
+        const o = ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.setValueAtTime(f0 * semis, now + dly);
+        o.frequency.exponentialRampToValueAtTime(f1 * semis, now + dly + 0.12);
+        const og = mkGain(0.22, cg);
+        o.connect(og);
+        o.start(now + dly); o.stop(now + dly + 0.36);
+        o.onended = () => { try { o.disconnect(); } catch (e) { /* noop */ } };
+      }
+
+      // loopNoise() starts a LOOPING source, so it has to be stopped explicitly or the voice
+      // survives its own envelope and leaks a node per burnout.
+      whoosh.src.stop(now + 0.5);
+      whoosh.src.onended = () => { try { whoosh.src.disconnect(); } catch (e) { /* noop */ } };
+      setTimeout(() => {
+        for (const nd of [wg, wf, tg, cg]) { try { nd.disconnect(); } catch (e) { /* noop */ } }
+      }, 900);
+    },
+
+    /**
      * Impact: body thud + sub, a bank of metallic resonances, a glass shard cloud and a
      * debris tail, with the CC0 crash layered underneath when it decoded.
      */
@@ -2000,7 +2085,7 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
       const bEnv = boostVoice.set(now, dt || 0, boostAmt, speed01);
       ramp(engine.duck.gain, 1 - clamp(bEnv, 0, 1) * 0.28, now, 0.08);
 
-      tyreVoice.set(now, { slip, brake, handbrake: !!s.handbrake, speed01, wet });
+      tyreVoice.set(now, { slip, brake, handbrake: !!s.handbrake, speed01, wet, offRoad: s.offRoad || 0 });
       windVoice.set(now, s.airborne ? speed01 * 1.15 : speed01, boostAmt);
 
       if (s.listener) api.setListener(s.listener.pos, s.listener.fwd, s.listener.up, s.listener.vel);
@@ -2018,6 +2103,10 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
         samples: Object.keys(samples).length,
         rivals: rivals.size,
         sampleRate: ctx ? ctx.sampleRate : 0,
+        // The live master bus gain. `running` and `state` both stay true while the bus is
+        // ramped to silence by setEnabled(false), so neither can tell a muted mix from an
+        // audible one; this is the only observable that can, and the pause test reads it.
+        masterGain: master ? master.gain.value : 0,
       };
     },
   };

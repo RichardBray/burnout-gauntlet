@@ -131,7 +131,58 @@ const EVENT_SPEED_MIN = 12; // m/s (43 km/h) hero speed floor: a crawl past a ca
 const EVENT_REL_MIN = 8;    // m/s relative speed floor, same reason
 const HERO_HALF_W = 0.95;   // hero body half-width; a pass is a LATERAL event so this is the
                             // right inflation radius for a point-vs-box clearance
+const STATIC_PASS_CELL = 24; // m; 3x3 neighboring cells cover the full pass-out radius
 const CHECK_SHUNT = 2.6;    // m/s-ish lateral shove a traffic check puts on the vehicle
+// A hit closing faster than this doesn't shunt the car back into its lane — it WRECKS it: the
+// body leaves the lane system and becomes a free 2-D projectile (see the `wrecked` branch in
+// the drive loop). 13 m/s of relative speed is ~47 km/h of closing, a real T-bone or a fast
+// rear-end, comfortably above the brush-past contacts CHECK_SHUNT is tuned for.
+const WRECK_REL = 13;       // m/s relative speed at contact that turns a shunt into a wreck
+// A hit is ALSO a wreck whenever the hero himself is over ~50 mph, whatever the relative
+// speed: rear-ending flowing traffic at highway speed closes at only a few m/s, which the
+// WRECK_REL test alone reads as a brush — but at 50+ mph any contact should wreck the car.
+const WRECK_HERO = 22.4;    // m/s (~50 mph) of hero speed above which any contact wrecks
+const WRECK_FRICTION = 6.5; // m/s^2 a sliding wreck sheds; ~2 s from a 13 m/s kick to rest
+const WRECK_SPIN_DECAY = 1.4; // 1/s exponential decay on a wreck's spin rate
+// ---- what a struck parked car receives ------------------------------------------------------
+// The user's report was "a parked car hit at driving speed does not move". It was not the
+// promotion path failing — that fires. MEASURED (tools/_t1-repro.mjs, before this block): a car
+// promoted at a 10 m/s closing speed travelled 1.55 m, and at 6 m/s it travelled 0.43 m, which
+// on screen is indistinguishable from bolted to the road. The old impulse was
+// `hit.kx * (0.35 + 0.35 * clamp(rel/30, 0, 1))`, i.e. between 35% and 70% of the relative
+// velocity, chosen by hand, with a RANDOM spin sign bolted on.
+//
+// It is a 1-D momentum exchange along the contact normal instead, which needs no tuning to be
+// roughly right and which makes the mass ratio legible:
+//     v_body = (1 + e) * m_hero / (m_hero + m_body) * closing
+// At the values below that is 0.70 of the closing speed, so a 10 m/s hit sends the car off at
+// 7.0 m/s and it slides 3.8 m before WRECK_FRICTION stops it, in 1.1 s.
+const HERO_MASS = 1500;     // TUNE.mass in physics.js. Duplicated as a constant rather than
+                            // imported: traffic.js must not depend on physics.js (main.js is the
+                            // only place the two are joined). Keep them in step by hand.
+const PARKED_MASS = 1400;   // a saloon; the hero is a little heavier, so it wins the exchange
+const PARKED_MASS_VAN = 1900;
+const WRECK_RESTITUTION = 0.35;  // 0 = perfectly inelastic. Sheet metal is not bouncy, but a
+                                 // fully inelastic exchange under-reads the shove a player expects
+                                 // from an arcade racer, and this is the knob for that.
+// Fraction of the TANGENTIAL relative velocity dragged into the car, so a side swipe scrubs the
+// car along its flank instead of only punching it square out.
+const WRECK_TANGENT = 0.35;
+const WRECK_WALL_BOUNCE = 0.25; // fraction of normal speed kept when a wreck hits a facade
+// rad/s of spin per m/s of shove, at a full-corner contact (|off| = 1). A dead-square hit has
+// off = 0 and therefore no spin at all, which is the point: the rotation now comes from WHERE the
+// car was struck rather than from a coin flip.
+// 0.55 -> 0.30, measured, not guessed: at 0.55 a 10 m/s corner clip peaked at 183 deg/s and put
+// the car through 202 deg — more than a half-turn from one clip, which reads as a helicopter
+// rather than a shunt, and at WRECK_SPIN_DECAY it was still turning past the 2 s settle the task
+// asks for. 0.30 gives ~100 deg/s and about a quarter-turn, which reads as struck.
+const WRECK_SPIN_GAIN = 0.30;
+// Closing speed below which a contact does not promote the car at all. Was `hit.rel < 4`, which
+// is 14.4 km/h — the whole of the user's "a slow nudge does nothing" complaint lived under that
+// gate, and it was testing `rel` (which includes tangential scrub) rather than the closing speed
+// that actually shoves. 1.2 m/s is a parking-manoeuvre touch: below it the car should stay put,
+// and above it a 3 m/s nudge now moves it 34 cm, which reads.
+const PROMOTE_MIN_CLOSING = 1.2;
 const EVENT_CAP = 96;       // queue ceiling, so an undrained queue cannot grow without bound
 
 // ---- IDM (Treiber) ----------------------------------------------------------------------
@@ -304,6 +355,9 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
       // one open near-miss pass, per slot: min clearance, peak relative speed, whether it
       // turned into contact, whether the hero was travelling against my lane at the closest point
       nmOn: false, nmMin: 0, nmRel: 0, nmHit: false, nmOnc: false, ctOn: false,
+      // wrecked: hit hard enough to leave the lane system. `pos`/`yaw` become authoritative
+      // (place() no longer writes them), (wvx, wvz) is the world velocity, wspin the yaw rate.
+      wrecked: false, wvx: 0, wvz: 0, wspin: 0,
     });
   }
   const vehicles = [];   // the live subset; same array object every frame, so no per-frame alloc
@@ -418,6 +472,7 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
     slot.jIdx = -1; slot.jDist = 1e9;
     slot.endHold = 0; slot.stallT = 0; slot.shove = 0; slot.shoveT = 0;
     slot.nmOn = false; slot.ctOn = false;
+    slot.wrecked = false; slot.wvx = 0; slot.wvz = 0; slot.wspin = 0;
     slot.pos.set(px, 0, pz);
     slot.yaw = yawOf(slot);
     const col = rngPick(R, COLORS);
@@ -490,8 +545,42 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
   let night = false;
   let onPass = null;        // fired at the OPENING of a near-miss pass; see the call site
   let onHorn = null;        // fired when an NPC leans on the horn at a head-on hero
-  let statics = [];         // world.js's parked bodies, for pass audio only; see update()
+  let statics = [];         // world.js's parked bodies; spatially indexed by setStaticBodies()
+  const staticBuckets = new Map();
+  const staticPasses = new Set();
+  const staticNearby = [];
+  let staticScanGen = 0, staticCandidates = 0;
   const _hero = new THREE.Vector3();
+
+  const staticKey = (ix, iz) => ix * 4096 + iz;
+
+  function clearStaticPasses() {
+    for (const b of staticPasses) b.nmOn = false;
+    staticPasses.clear();
+  }
+
+  function indexStatics(list) {
+    clearStaticPasses();
+    statics = Array.isArray(list) ? list : [];
+    staticBuckets.clear();
+    for (const b of statics) {
+      b.nmOn = false;
+      if (b.gone) continue;
+      const key = staticKey(Math.floor(b.x / STATIC_PASS_CELL), Math.floor(b.z / STATIC_PASS_CELL));
+      let bucket = staticBuckets.get(key);
+      if (!bucket) staticBuckets.set(key, bucket = []);
+      bucket.push(b);
+    }
+  }
+
+  function closeStaticPass(b, cancelled = false) {
+    if (!b.nmOn) return;
+    b.nmOn = false;
+    staticPasses.delete(b);
+    if (cancelled || b.nmHit || b.gone || b.nmRel < EVENT_REL_MIN) return;
+    emit('nearMiss', 1, b.x, b.z,
+      { clearance: +b.nmMin.toFixed(2), relSpeed: +b.nmRel.toFixed(1), parked: true });
+  }
 
   function writeMatrices() {
     for (const v of pool) {
@@ -626,13 +715,11 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
     setPassListener(fn) { onPass = typeof fn === 'function' ? fn : null; },
     setHornListener(fn) { onHorn = typeof fn === 'function' ? fn : null; },
 
-    /**
-     * The STATIONARY bodies (world.parkedCars) that should also make a pass whoosh. Optional:
-     * left unset, only the moving population is audible. Scanned linearly per frame with a
-     * squared-distance reject, which is why no spatial index ships with it - at the shipped
-     * density this is ~440 bodies and the reject discards nearly all of them.
-     */
-    setStaticBodies(list) { statics = Array.isArray(list) ? list : []; },
+    /** The stationary population, indexed once so pass work scales with nearby bodies only. */
+    setStaticBodies(list) { indexStatics(list); },
+    staticPassStats() {
+      return { candidates: staticCandidates, active: staticPasses.size, total: statics.length };
+    },
 
     /**
      * Move the live population ceiling at runtime, so the POOL decision can be A/B'd inside one
@@ -663,9 +750,11 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
     },
 
     reset(heroPos) {
+      clearStaticPasses();
       for (const v of pool) {
         v.live = false; v.nmOn = false; v.ctOn = false;
         v.endHold = 0; v.stallT = 0; v.otT = 0; v.shove = 0; v.shoveT = 0;
+        v.wrecked = false; v.wvx = 0; v.wvz = 0; v.wspin = 0;
       }
       for (const j of junc) { j.owner = -1; j.heldT = 0; j.occT = 0; j.occ = 0; }
       events.length = 0;
@@ -720,38 +809,58 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
       }
 
       // ---- passes on the STATIONARY population ---------------------------------------------
-      // The kerb ranks are world.js's, not this pool's, so none of the machinery below sees
-      // them and a run down a parked street was silent. Same trigger and same radius as a
-      // moving pass, so one kerb car and one moving car passed equally close sound alike.
-      //
-      // Deliberately whoosh-only: no 'check', no boost event, no IDM. These are scenery with
-      // a sound, and paying boost for them would re-price the whole economy off a population
-      // that is ~440 bodies dense along every kerb in the city.
-      if (onPass && statics.length && Math.abs(heroSpeed) > EVENT_SPEED_MIN) {
-        for (const b of statics) {
-          const dx = b.x - hx, dz = b.z - hz;
-          // Cheap reject first: everything here is static, so most of the population is
-          // nowhere near the hero on any given frame and never needs the exact test.
-          if (dx * dx + dz * dz > 400) { b.nmOn = false; continue; }
-          // Exact point-to-rotated-box, in the body's own frame. Lateral axis is (fz, -fx),
-          // matching how world.js places the wheels.
-          const along = Math.abs(dx * b.fx + dz * b.fz) - b.halfLen;
-          const lat = Math.abs(dx * b.fz - dz * b.fx) - b.halfWid;
-          const clr = Math.hypot(Math.max(along, 0), Math.max(lat, 0)) - HERO_HALF_W;
-          if (clr < NEAR_MISS_R) {
-            if (!b.nmOn) {
-              b.nmOn = true;
-              // Stationary, so relative speed IS the hero's speed and the side is fixed.
-              const side = Math.sign(dx * -heroFz + dz * heroFx) || 1;
-              onPass({ side, relSpeed: Math.abs(heroSpeed), clearance: Math.max(clr, 0) });
-            }
-          } else if (clr > NEAR_MISS_R + NEAR_MISS_OUT) b.nmOn = false;
+      // The same rotated-box clearance, open radius, close hysteresis and speed floor as a live
+      // pass. Only the hero's 3x3 spatial neighborhood is visited; state exists only for bodies
+      // with an open pass. Opening owns the one whoosh, closing owns the one full-intensity event.
+      staticNearby.length = 0;
+      staticScanGen++;
+      const scx = Math.floor(hx / STATIC_PASS_CELL), scz = Math.floor(hz / STATIC_PASS_CELL);
+      for (let ix = scx - 1; ix <= scx + 1; ix++) {
+        for (let iz = scz - 1; iz <= scz + 1; iz++) {
+          const bucket = staticBuckets.get(staticKey(ix, iz));
+          if (!bucket) continue;
+          for (const b of bucket) {
+            b.nmSeen = staticScanGen;
+            staticNearby.push(b);
+          }
+        }
+      }
+      staticCandidates = staticNearby.length;
+      for (const b of staticPasses) {
+        if (b.gone) closeStaticPass(b, true);
+        else if (b.nmSeen !== staticScanGen) closeStaticPass(b);
+      }
+      const staticRel = Math.abs(heroSpeed);
+      const staticFast = staticRel > EVENT_SPEED_MIN;
+      for (const b of staticNearby) {
+        if (b.gone) { closeStaticPass(b, true); continue; }
+        const dx = b.x - hx, dz = b.z - hz;
+        const along = Math.abs(dx * b.fx + dz * b.fz) - b.halfLen;
+        const lat = Math.abs(dx * b.fz - dz * b.fx) - b.halfWid;
+        const clr = Math.hypot(Math.max(along, 0), Math.max(lat, 0)) - HERO_HALF_W;
+        if (b.nmOn) {
+          if (clr <= b.nmMin) b.nmMin = clr;
+          if (staticRel > b.nmRel) b.nmRel = staticRel;
+          if (clr > NEAR_MISS_R + NEAR_MISS_OUT) closeStaticPass(b);
+        } else if (clr < NEAR_MISS_R && staticFast) {
+          b.nmOn = true; b.nmMin = clr; b.nmRel = staticRel; b.nmHit = false; b.nmOnc = false;
+          staticPasses.add(b);
+          if (onPass) {
+            const side = Math.sign(dx * -heroFz + dz * heroFx) || 1;
+            onPass({ side, relSpeed: staticRel, clearance: Math.max(clr, 0) });
+          }
         }
       }
 
       // ---- retire ------------------------------------------------------------------------
       for (const v of pool) {
         if (!v.live) continue;
+        // A wreck owns its position (place() would snap it back onto a lane) and has no line
+        // end to retire at: the distance test is the only retire it needs.
+        if (v.wrecked) {
+          if (v.pos.distanceTo(_hero) > DESPAWN_R) { closePass(v); v.live = false; v.endHold = 0; }
+          continue;
+        }
         place(v, _p);
         if (_p.distanceTo(_hero) > DESPAWN_R) { closePass(v); v.live = false; v.endHold = 0; continue; }
         // THE LINE-END RETIRE IS NOT A DISTANCE TEST AND WAS NEVER GATED ON THE HERO. Round 1
@@ -854,6 +963,81 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
         }
       }
 
+      // ---- promote hit parked cars -------------------------------------------------------
+      // physics.js stamps `heroHit` on a struck parked body just like a live one, but a baked
+      // car has no simulation to react with. Promotion: hide its sealed instances
+      // (world.js's hide()), claim a dead pool slot, and boot it as a WRECKED live car with
+      // the hit's own impulse — from then on it is ordinary wreck physics. No free slot or a
+      // too-soft hit: the stamp is dropped and the car stays a wall until hit harder.
+      for (const b of statics) {
+        if (!b.heroHit) continue;
+        const hit = b.heroHit; b.heroHit = null;
+        // `closing` is absent only on a stamp written by an older physics.js; fall back to `rel`
+        // so a mismatched pair degrades to the previous behaviour rather than to no promotion.
+        const closing = hit.closing !== undefined ? hit.closing : hit.rel;
+        if (b.gone || !b.hide || closing < PROMOTE_MIN_CLOSING) continue;
+        // A dead slot if one exists; otherwise STEAL the farthest live non-wrecked car —
+        // in normal play the pool is usually full, and "no slot free" must not read as a
+        // parked car bolted to the road. The stolen car is far away by construction, so
+        // its retire is invisible.
+        // `v.k < POOL` IS THE WHOLE FIX FOR "the parked car just disappears". The pool holds
+        // POOL_CAP slots but the meshes only DRAW POOL of them (applyPool()), so a slot with
+        // k >= POOL is live, collidable and simulated while rendering nothing. Without this
+        // clause the search found slot k = POOL the moment the live population was at its
+        // ceiling — which the comment below already says is the normal case — so the struck
+        // car vanished on contact and the steal path underneath was unreachable dead code.
+        // trySpawn() has always carried the same guard; this call site was missing it.
+        let slot = null;
+        for (const v of pool) if (!v.live && v.k < POOL) { slot = v; break; }
+        if (!slot) {
+          let far = -1;
+          for (const v of pool) {
+            if (!v.live || v.wrecked) continue;
+            const d = (v.pos.x - hx) * (v.pos.x - hx) + (v.pos.z - hz) * (v.pos.z - hz);
+            if (d > far) { far = d; slot = v; }
+          }
+          if (slot) closePass(slot);
+        }
+        if (!slot) continue;
+        b.gone = true;
+        b.hide();
+        slot.live = true; slot.wrecked = true;
+        slot.line = lines[0]; slot.dir = 1; slot.lane = 0; slot.s = 0; slot.lat = 0;
+        slot.van = !!b.van;
+        slot.halfLen = b.halfLen; slot.halfWid = b.halfWid;
+        slot.pos.set(b.x, 0, b.z);
+        slot.yaw = Math.atan2(-b.fz, b.fx);   // forward = (cos ry, -sin ry) -> ry
+        slot.speed = 0; slot.vDes = 0;
+        slot.nmOn = false; slot.ctOn = true;  // already in contact; don't double-fire
+        slot.endHold = 0; slot.stallT = 0; slot.otT = 0; slot.shove = 0; slot.shoveT = 0;
+        slot.jIdx = -1; slot.jDist = 1e9; slot.hornT = 0;
+        // ---- the impulse. See the WRECK_* block at the top of this file for the derivation.
+        // Normal component: a 1-D momentum exchange. The body leaves along -n, i.e. directly
+        // away from the hero, at a fixed share of the closing speed.
+        const mB = b.van ? PARKED_MASS_VAN : PARKED_MASS;
+        const vN = closing * (1 + WRECK_RESTITUTION) * HERO_MASS / (HERO_MASS + mB);
+        // Tangential component: whatever of the hero's relative velocity ran ALONG the struck
+        // face, dragged in at WRECK_TANGENT. This is what makes a side swipe slide the car down
+        // its own flank rather than punching it square off the kerb.
+        const nx = hit.nx || 0, nz = hit.nz || 0;
+        const tx = -nz, tz = nx;
+        const vT = (hit.kx * tx + hit.kz * tz) * WRECK_TANGENT;
+        slot.wvx = -nx * vN + tx * vT;
+        slot.wvz = -nz * vN + tz * vT;
+        // Spin from the LEVER ARM, not from a coin flip. `off` is where along the struck face
+        // the contact landed, -1..1 of that face's half-extent, so a dead-square rear-end has
+        // off = 0 and does not rotate the car at all while a corner clip spins it hard. The sign
+        // is the y-component of r x F: with r = t*off and F = -n*vN, and t = (-nz, nx), that
+        // reduces to -off*vN.
+        slot.wspin = -(hit.off || 0) * vN * WRECK_SPIN_GAIN;
+        if (bodyMesh.instanceColor && b.col !== undefined) {
+          tmpC.setHex(b.col, THREE.SRGBColorSpace);
+          bodyMesh.setColorAt(slot.k * 2, tmpC);
+          bodyMesh.setColorAt(slot.k * 2 + 1, tmpC);
+          bodyMesh.instanceColor.needsUpdate = true;
+        }
+      }
+
       // ---- drive -------------------------------------------------------------------------
       const hvx = heroFx * heroSpeed, hvz = heroFz * heroSpeed;
       const heroFast = Math.abs(heroSpeed) > EVENT_SPEED_MIN;
@@ -862,6 +1046,69 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
       for (const v of pool) {
         if (!v.live) continue;
         if (v.hornT > 0) v.hornT -= step;
+
+        // ---- wrecked: a free 2-D body, not a lane follower --------------------------------
+        // It slides where the hit sent it, spins, sheds speed to friction and stays where it
+        // stops as a live obstacle (the IDM corridor scan and physics.js both keep seeing it
+        // in `vehicles`). It never rejoins traffic; it despawns by distance like anyone else.
+        if (v.wrecked) {
+          v.heroHit = null;   // this branch detects its own hero contact below
+          v.wspin *= Math.exp(-WRECK_SPIN_DECAY * step);
+          v.yaw += v.wspin * step;
+          const sp = Math.hypot(v.wvx, v.wvz);
+          if (sp > 0) {
+            const ns = Math.max(0, sp - WRECK_FRICTION * step);
+            v.wvx *= ns / sp; v.wvz *= ns / sp;
+          }
+          v.pos.x += v.wvx * step;
+          v.pos.z += v.wvz * step;
+          // Facades are walls to a wreck too — without this a kerb car promoted by a hit
+          // toward the pavement slid through the building line and finished INSIDE the
+          // block, invisible but live ("the parked car just disappears"). `blocks` is the
+          // createTraffic param main.js already fills with world.blocks. Same axis-aligned
+          // test physics.js runs for the hero: separate along the shallower axis, keep a
+          // fraction of the normal speed as bounce. ponytail: the wreck is a point with
+          // halfWid radius here, not its real box — good to a half-length on a corner clip;
+          // swap for the rotated box if wrecks ever visibly sink into a wall nose-first.
+          for (const blk of blocks) {
+            const bx = blk.w / 2 + v.halfWid, bz = blk.d / 2 + v.halfWid;
+            const dx = v.pos.x - blk.cx, dz = v.pos.z - blk.cz;
+            if (Math.abs(dx) >= bx || Math.abs(dz) >= bz) continue;
+            if (bx - Math.abs(dx) < bz - Math.abs(dz)) {
+              v.pos.x = blk.cx + Math.sign(dx || 1) * bx;
+              v.wvx *= -WRECK_WALL_BOUNCE;
+            } else {
+              v.pos.z = blk.cz + Math.sign(dz || 1) * bz;
+              v.wvz *= -WRECK_WALL_BOUNCE;
+            }
+            break;
+          }
+          v.speed = Math.hypot(v.wvx, v.wvz);   // what the IDM scan reads as leader speed
+          // Re-contact with the hero kicks it again, so a wreck can be batted down the road.
+          // Exact point-to-rotated-box in the wreck's frame (same shape as the statics test);
+          // the hero-side impulse is physics.js's job, this is only the wreck's share.
+          const fx = Math.cos(v.yaw), fz = -Math.sin(v.yaw);
+          const rdx = hx - v.pos.x, rdz = hz - v.pos.z;
+          const along = Math.abs(rdx * fx + rdz * fz) - v.halfLen;
+          const lat = Math.abs(rdx * fz - rdz * fx) - v.halfWid;
+          const clr = Math.hypot(Math.max(along, 0), Math.max(lat, 0)) - HERO_HALF_W;
+          if (clr <= 0) {
+            if (!v.ctOn) {
+              v.ctOn = true;
+              const rel = Math.hypot(hvx - v.wvx, hvz - v.wvz);
+              const kick = clamp(rel / 30, 0, 1);
+              v.wvx = v.wvx * 0.35 + hvx * (0.3 + 0.4 * kick);
+              v.wvz = v.wvz * 0.35 + hvz * (0.3 + 0.4 * kick);
+              // ponytail: spin sign from which side of the hero the wreck sits; a contact-point
+              // torque would be more honest, upgrade if the spin ever reads wrong in play
+              const side = Math.sign((v.pos.x - hx) * -heroFz + (v.pos.z - hz) * heroFx) || 1;
+              v.wspin += -side * (1.0 + 3.0 * kick);
+            }
+          } else if (clr > 0.6) v.ctOn = false;
+          vehicles.push(v);
+          continue;
+        }
+
         const L = v.line;
         const a0 = L.axis === 0;
         const p = progOf(v);
@@ -1072,17 +1319,76 @@ export function createTraffic(scene, { rng, layout, blocks = [], roadKit } = {})
           }
           if (rel > v.nmRel) v.nmRel = rel;
         }
-        if (v.nmOn) {
-          if (clr <= 0) {
+        // physics.js resolves the hero side of a contact BEFORE this update runs, separating
+        // the bodies and matching the speeds — so `clr <= 0` alone misses every resolved hit
+        // and `rel` here is the post-impact relative speed, not the one that matters. The
+        // resolver stamps `heroHit` with the pre-impact numbers; consume it as a contact.
+        const hit = v.heroHit; v.heroHit = null;
+        if (v.nmOn || hit) {
+          if (clr <= 0 || hit) {
             if (!v.ctOn) {
               v.ctOn = true; v.nmHit = true;
-              emit('check', 0.2 + 0.8 * clamp((rel - 5) / 28, 0, 1), v.pos.x, v.pos.z,
-                { relSpeed: +rel.toFixed(1) });
+              const rel0 = hit ? hit.rel : rel;
+              emit('check', 0.2 + 0.8 * clamp((rel0 - 5) / 28, 0, 1), v.pos.x, v.pos.z,
+                { relSpeed: +rel0.toFixed(1) });
               // and it SHUNTS. physics.js does not collide with traffic yet (routed, round 1),
               // so this is one-sided until it does, but a car that is hit has to move: it is
               // knocked toward the hero's own speed and shoved out of his line.
+              // THE ORDERING MATTERS AND IT WAS WRONG. The stopped-car clause in the wreck test
+              // below reads `v.speed`, and the line after this one OVERWRITES `v.speed` with the
+              // shunted value - knocked up toward the hero's speed. So by the time the test ran,
+              // a car that had been stationary no longer looked stationary and `v.speed < 2` was
+              // effectively never true. The mitigation written for exactly this case was dead
+              // code, and the symptom is the one the comment below predicts: a stopped car takes
+              // the shunt, IDM brakes it back to rest within a frame, and it reads as bolted to
+              // the road. That is the user's "stopped cars do not move" report.
+              const wasStopped = v.speed < 2;
               v.speed = Math.max(0, v.speed * 0.55 + Math.max(0, heroAlong) * 0.45);
               v.shove = away * CHECK_SHUNT; v.shoveT = 0.7;
+              // Above WRECK_REL the shunt is not enough: the car is knocked OUT of the lane
+              // system entirely. It inherits half its own momentum plus a share of the hero's
+              // that grows with how hard the hit was, and a spin whose sign comes from which
+              // side of the hero's line it was struck on. From the next frame the `wrecked`
+              // branch at the top of this loop owns it.
+              // A stopped car has no IDM momentum to absorb a shunt — it just brakes back to
+              // rest within a frame and reads as bolted down — so it wrecks on a much lighter
+              // hit than a flowing one.
+              if (rel0 > WRECK_REL || Math.abs(heroSpeed) > WRECK_HERO
+                  || (wasStopped && rel0 > PROMOTE_MIN_CLOSING)) {
+                v.wrecked = true;
+                const kick = clamp(rel0 / 30, 0, 1);
+                // The impulse direction: the stamp's own relative velocity when the hit came
+                // through physics (or the crash-shell sweep, where the hero velocity here is
+                // stale), else the live hero velocity.
+                const kx = hit && hit.kx !== undefined ? hit.kx : hvx;
+                const kz = hit && hit.kz !== undefined ? hit.kz : hvz;
+                // The car keeps half its own momentum along its lane, and takes the hero's
+                // contribution from the SAME momentum exchange the parked path uses (see the
+                // WRECK_* block at the top of this file). A stopped car and a parked car are the
+                // same object to a player, so they must not be shoved by two different formulas -
+                // the old `0.35 + 0.35 * kick` here is what made a stopped car budge less than a
+                // parked one at identical speed.
+                const ownX = (a0 ? v.dir * v.speed : 0) * 0.5;
+                const ownZ = (a0 ? 0 : v.dir * v.speed) * 0.5;
+                if (hit && hit.closing !== undefined) {
+                  const mB = v.van ? PARKED_MASS_VAN : PARKED_MASS;
+                  const vN = hit.closing * (1 + WRECK_RESTITUTION) * HERO_MASS / (HERO_MASS + mB);
+                  const nx = hit.nx || 0, nz = hit.nz || 0;
+                  const tx = -nz, tz = nx;
+                  const vT = (kx * tx + kz * tz) * WRECK_TANGENT;
+                  v.wvx = ownX - nx * vN + tx * vT;
+                  v.wvz = ownZ - nz * vN + tz * vT;
+                  v.wspin = -(hit.off || 0) * vN * WRECK_SPIN_GAIN;
+                } else {
+                  // No stamp: a crash-shell sweep or a contact physics did not resolve. Fall back
+                  // to the old shape, including the side-of-the-line spin sign, because there is
+                  // no contact normal to derive a lever arm from.
+                  v.wvx = ownX + kx * (0.35 + 0.35 * kick);
+                  v.wvz = ownZ + kz * (0.35 + 0.35 * kick);
+                  const side = Math.sign((v.pos.x - hx) * -heroFz + (v.pos.z - hz) * heroFx) || 1;
+                  v.wspin = -side * (1.5 + 3.5 * kick);
+                }
+              }
             }
           } else if (clr > 0.6) v.ctOn = false;
           if (clr > NEAR_MISS_R + NEAR_MISS_OUT) closePass(v);

@@ -15,7 +15,7 @@ import { makeRng, clamp, lerp } from './util.js';
 import { createSsaoPass, createBloomPass, createOutputPass } from './post.js';
 import { createSky } from './sky.js';
 import { createRoadKit } from './road.js';
-import { createWorld } from './world.js';
+import { createWorld, surfaceAt } from './world.js';
 import { createCar } from './car.js';
 import { createPhysics } from './physics.js';
 import { createCamRig } from './camera.js';
@@ -25,6 +25,7 @@ import { createCrash } from './crash.js';
 import { createHud } from './hud.js';
 import { createAudio } from './audio.js';
 import { createTraffic } from './traffic.js';
+import { createPoleFall } from './polefall.js';
 import { createMenu } from './menu.js';
 import { createMusic } from './music.js';
 import { getScene } from './scenes.js';
@@ -56,7 +57,7 @@ function getMusic() {
 export async function boot() {
   const params = parseHash();
   const shotMode = params.shot === '1' || params.shot === true;
-  const sceneId = params.scene || 'dusk-highway-chase';
+  const sceneId = params.scene || 'hud-overlay';
 
   // ---- display-chain switch --------------------------------------------
   // Two INDEPENDENT choices, both selectable at runtime from the URL hash so an A/B
@@ -194,6 +195,7 @@ export async function boot() {
   scene.add(boostFx.group);
   const damage = createDamage(car);
   const crash = createCrash(scene, car, physics, damage);
+  const poleFall = createPoleFall(scene, world.poles);
   // maxPixelRatio caps the HUD's own 2-D backing store. Default 1 = one HUD pixel per CSS pixel,
   // which is what the 3-D buffer is too; `#hudres=2` restores the Retina-supersampled HUD and
   // costs 4.0 ms/frame in the city. The measurement and the kill-control are in hud.js's resize().
@@ -217,6 +219,22 @@ export async function boot() {
   // one line that connects them. Until it existed, drift was the only earn path in the
   // shipped game. traffic drains on read, so nothing else may call drainEvents().
   physics.setEventSource(() => traffic.drainEvents());
+
+  // THE COLLISION JOIN. physics.js collides the hero with the live traffic bodies (the same
+  // two-tier scrape/hit/wreck contact as a building, resolved in relative velocity), and
+  // traffic.js keeps owning the NPC side of the same contact — the knock-forward and shove.
+  // A wreck-grade hit surfaces through the existing drainWreck() path below.
+  physics.setTrafficBodies(() => traffic.vehicles);
+  // T4. The road network is the grid in world.LAYOUT, so the surface class is arithmetic rather
+  // than a raycast; physics.js takes it injected so it stays ignorant of the world layout.
+  physics.setSurfaceQuery(surfaceAt);
+  physics.setParkedBodies(world.parkedCars);
+  // Cosmetic side of the same join: sparks + grit at the contact point of a survivable
+  // traffic hit. Wreck-grade contacts get the full cinematic through drainWreck() instead,
+  // and crash.impactBurst() shares the crash pools so the two can never double-spend.
+  physics.setTrafficHitListener(({ x, z, dirX, dirZ, sev }) => {
+    if (sev > 0.04) crash.impactBurst(x, z, dirX, dirZ, sev);
+  });
 
   // THE PASS-AUDIO JOIN. Intensity is mostly CLEARANCE - what makes a pass thrilling is how
   // close it was, and a car three lanes over at the same speed should barely register - with
@@ -494,7 +512,7 @@ export async function boot() {
   const cfg = getScene(sceneId);
   const ctx = {
     THREE, renderer, scene, camera, sky, roadKit, world, car, carRoot,
-    physics, camRig, boost: boostFx, damage, crash, hud, audio, music, traffic, bloom, composer, ssao,
+    physics, camRig, boost: boostFx, damage, crash, hud, audio, music, traffic, poleFall, bloom, composer, ssao,
     outputPass, toneMode, bloomMode,
     setResScale,
     getResScale: () => resScale,
@@ -632,10 +650,39 @@ export async function boot() {
   function tick(dt) {
     const ts = crash.active ? crash.timeScale : 1;
     const sdt = dt * ts;
-    if (cfg.onTick) cfg.onTick(ctx, sdt);
+    // SHOT MODE ONLY. Every `onTick` in scenes.js is screenshot rigging that PINS sim state so a
+    // still frame shows a chosen value: 'boost-blur' pins state.boost to 1, 'hud-overlay' pins it
+    // to 0.68. Run during play they overwrite the boost economy every tick, so a near miss or an
+    // oncoming earn visibly raised the bar and the next tick dragged it straight back to the
+    // pinned figure. Scene SETUP (place, hour, weather, camera) is unaffected — that runs from
+    // applyScene() and is what makes these usable as places at all.
+    if (shotMode && cfg.onTick) cfg.onTick(ctx, sdt);
 
     if (crash.active) crash.update(sdt);
     else physics.step(sdt);
+
+    // THE SHELL SWEEP. During the crash cinematic physics.step (and so collide()) does not
+    // run — the tumbling shell used to ghost straight through parked and stopped cars, which
+    // is exactly where a wreck most often lands. While the shell is moving with real speed,
+    // stamp heroHit on any car body it overlaps, with the shell's own velocity as the kick;
+    // traffic.update consumes the stamps and promotes/wrecks them like any other hit.
+    if (crash.active && crash.shellPos) {
+      const cp = crash.shellPos, cv = crash.shellVel;
+      const rel = Math.hypot(cv.x, cv.z);
+      if (rel > 4) {
+        const stamp = { rel, sev: 0.6, kx: cv.x, kz: cv.z };
+        for (const b of world.parkedCars) {
+          if (b.gone || b.heroHit) continue;
+          const dx = cp.x - b.x, dz = cp.z - b.z;
+          if (dx * dx + dz * dz < 10.5) b.heroHit = stamp;
+        }
+        for (const v of traffic.vehicles) {
+          if (v.wrecked || v.heroHit) continue;
+          const dx = cp.x - v.pos.x, dz = cp.z - v.pos.z;
+          if (dx * dx + dz * dz < 10.5) v.heroHit = stamp;
+        }
+      }
+    }
 
     // THE WRECK JOIN. physics.js must not import crash.js, so a wreck-grade contact is
     // published through `drainWreck()` (cleared on read) rather than by half-setting
@@ -679,6 +726,15 @@ export async function boot() {
     // a wreck tumbling in slow motion past traffic moving at full rate is the single
     // most obvious way to break the crash cam's read.
     traffic.update(sdt, s.pos, s.yaw, s.speed);
+    // Knockable street furniture: poles topple with the hero's travel and never slow him.
+    // World velocity includes the drift component so a sideways clip fells the pole sideways.
+    if (crash.active && crash.shellPos) {
+      poleFall.update(sdt, crash.shellPos, crash.shellVel.x, crash.shellVel.z);
+    } else {
+      poleFall.update(sdt, s.pos,
+        Math.sin(s.yaw) * s.speed + Math.cos(s.yaw) * s.vLat,
+        Math.cos(s.yaw) * s.speed - Math.sin(s.yaw) * s.vLat);
+    }
     sky.update(sdt, s.pos);
     reassertKeyDir(s.pos);
     camRig.update(dt, s);
@@ -688,9 +744,15 @@ export async function boot() {
     // 52% LOW during the exact moment the player is doing something interesting. A
     // speedometer shows |v|; so does an engine whose wheels are being dragged sideways.
     const gspd = s.ground !== undefined ? s.ground : Math.abs(s.speed);
+    // Grind sparks: physics holds `grind` up every tick the hero is scraping a wall or a car;
+    // one small burst per frame reads as a continuous spark trail at the contact point.
+    if (s.grind > 0.05 && !crash.active) {
+      crash.grindSparks(s.grindX, s.grindZ, s.grindDx, s.grindDz, s.grind);
+    }
     hud.update(dt, {
       speed: gspd, boost: s.boost, boosting: s.boosting, boostDenied: s.boostDenied,
       earnFeed: s.earnFeed,
+      oncoming: !!traffic.heroOncoming,
       gear: gearOf(gspd), pos: s.pos, yaw: s.yaw, crashed: s.crashed,
     });
     // Denied boost press: rising edge of physics' pulse -> one refusal blip.
@@ -701,13 +763,22 @@ export async function boot() {
     const full = s.boost >= 0.999;
     if (full && !lastBoostFull && !s.boosting) audio.boostReady();
     lastBoostFull = full;
+    // T13. A completed full-bar burn. Drained rather than polled, so the banner and the cue fire
+    // exactly once each. The banner outranks the BOOST OK! one on priority: a burnout refills the
+    // bar to full, which is itself a rising edge into READY_AT, and without the precedence the
+    // player would watch BOOST OK! stamp over the burnout they just earned.
+    const burnouts = physics.drainBurnout();
+    if (burnouts > 0) {
+      hud.fireEventBanner(burnouts > 1 ? `BURNOUT X${burnouts}!` : 'BURNOUT!', 'burnout', 1);
+      audio.burnout(burnouts);
+    }
     audio.update(dt, {
       rpm01: rpmOf(gspd), load: clamp(0.25 + s.accelG * 0.09, 0, 1),
       throttle: clamp(0.25 + s.accelG * 0.09, 0, 1),
       brake: clamp(-s.accelG * 0.10, 0, 1),
       speed: gspd, boost: s.boostBlend, slip: Math.abs(s.slip),
       gear: gearOf(gspd), boosting: s.boosting, airborne: s.airborne,
-      wet: cfg.wet || 0,
+      wet: cfg.wet || 0, offRoad: s.offRoad || 0,
       listener: {
         pos: camera.position,
         fwd: camera.getWorldDirection(_camFwd),
@@ -852,17 +923,13 @@ export async function boot() {
   hud.banner('BURNOUT GAUNTLET', 2.5);
 
   // ---- crash feel ------------------------------------------------------------
-  // Two knobs, named rather than inlined as magic numbers, and declared BEFORE the
-  // keydown listener below: boot still yields frames after that listener is registered,
-  // so a `const` declared later would be in its temporal dead zone if the player
-  // pressed C during the last few stages of loading.
-  //
   // CRASH_HOLD_S is how long the wreck replay runs before control returns.
-  // CRASH_DEMO_SEVERITY scales the C-key demo crash only: `severity` multiplies debris
-  // launch velocity, body spin on all three axes, the damage level and the camera kick
-  // (crash.js:1409-1428), so one number governs how BIG the wreck reads.
+  //
+  // CRASH_DEMO_SEVERITY used to sit here beside it, scaling the C-key demo crash. The C key was
+  // a development affordance for judging the crash effect and is gone (TASKS.md T17), and it was
+  // that constant's only caller, so it went with it. Real crashes are unaffected: they carry
+  // their own severity out of the physics contact (`physics.drainWreck()`), and always did.
   const CRASH_HOLD_S = 2.2;
-  const CRASH_DEMO_SEVERITY = 0.55;
 
   const keys = Object.create(null);
   const down = (e) => {
@@ -874,24 +941,13 @@ export async function boot() {
       traffic.reset(physics.state.pos);
       camRig.configure({ mode: 'chase' });
     }
-    if (e.code === 'KeyC' && !crash.active) {
-      const yaw = physics.state.yaw;
-      // The 30 m/s floor meant the demo crash was violent even from a standstill, which is
-      // why it read as oversized. Use the real speed, with a small floor so C still does
-      // something visible when parked.
-      crash.trigger({
-        speed: Math.max(12, Math.abs(physics.state.speed)),
-        dir: new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)),
-        severity: CRASH_DEMO_SEVERITY,
-      });
-      audio.crash(CRASH_DEMO_SEVERITY);
-      hud.banner('WRECKED', 1.4);
-      camRig.configure({
-        mode: 'orbit', orbitRadius: 10, orbitHeight: 3.2, orbitSpeed: 0.35,
-        orbitTarget: new THREE.Vector3(physics.state.pos.x, 0.95, physics.state.pos.z),
-        fov: 50, shake: 0.4,
-      });
-    }
+    // The KeyC manual-crash handler was here (TASKS.md T17). It fired crash.trigger(),
+    // audio.crash(), the WRECKED banner and an orbit camera on demand. The first three are
+    // SHARED with the genuine crash path below (the `physics.drainWreck()` join), so only the
+    // key handler itself was removed — deleting anything it called would break crashing outright.
+    // The ORBIT CAMERA was not shared, contrary to what T17 assumes: this block held the only
+    // `mode: 'orbit'` in the file, and the real wreck join leaves the camera to crash.js. So a
+    // real crash never orbited, and it still does not. Verified against f095b88 before deleting.
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   };
   const up = (e) => { keys[e.code] = false; };
@@ -962,8 +1018,29 @@ export async function boot() {
   // translucent menu reads as a hang, and the menu has to be able to show a time-of-day
   // change taking effect on the live frame behind it.
   let paused = false;
+  // Set when the PAUSE silenced the soundtrack, so resume only restarts music that pause itself
+  // stopped. The pause menu carries its own transport (menu.js's soundtrack row), and a player
+  // who deliberately pauses the music from there must not have it forced back on at resume.
+  let musicPausedByPause = false;
   ctx.isPaused = () => paused;
-  ctx.setPaused = (v) => { paused = !!v; if (paused) for (const k in keys) keys[k] = false; };
+  ctx.setPaused = (v) => {
+    paused = !!v;
+    if (paused) for (const k in keys) keys[k] = false;
+    // SFX. The engine, wind and tyre voices are sustained oscillators: with no tick to drive
+    // them they do not fall silent, they hold the last frame's note indefinitely. setEnabled
+    // ramps audio.js's master to zero, which is the whole SFX bus.
+    audio.setEnabled(!paused);
+    // MUSIC. Its own context and its own gain, so it needs its own call.
+    if (paused) {
+      musicPausedByPause = music.current().playing;
+      if (musicPausedByPause) music.pause();
+    } else if (musicPausedByPause) {
+      musicPausedByPause = false;
+      // Unconditional: `current().playing` reads the element, which is still un-paused during
+      // stopEl()'s fade-out, so gating on it would skip the resume exactly when it is needed.
+      music.play();
+    }
+  };
 
   // ---- ONE SHADOW MAP PER FRAME ---------------------------------------------
   //
