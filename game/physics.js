@@ -631,6 +631,12 @@ export const TUNE = {
   wreckSeverity: 0.92,
   wallFriction: 5.0,    // m/s^2 while the car is held against a wall, applied as a RATE
   contactHold: 0.15,    // s a contact counts as the SAME contact, so one impact = one impulse
+  // How far INSIDE the block boundary the collision wall sits, in metres. The block boundary is
+  // the kerb line, so at 0 the car is stopped dead the instant a wheel leaves the tarmac. Pulling
+  // the wall in lets the car mount the pavement before it hits anything, which is what clipping a
+  // kerb in a drift should feel like. world.js LAYOUT.walkW is the full pavement depth (7.0 m), so
+  // this must stay well under it or the car ends up inside the building line.
+  wallInset: 2.2,
 };
 
 // ---- SURFACES (T4) ---------------------------------------------------------------------------
@@ -920,7 +926,10 @@ export function createPhysics({ blocks = [], bounds = 1400 } = {}) {
 
   function collide(h) {
     for (const b of blocks) {
-      const hx = b.w / 2 + 1.0, hz = b.d / 2 + 1.0;
+      // +1.0 is the hero half-width; -wallInset lets the car ride a little way up the pavement
+      // before it contacts anything. Math.max keeps a degenerate thin block from inverting.
+      const inset = TUNE.wallInset;
+      const hx = Math.max(0.5, b.w / 2 + 1.0 - inset), hz = Math.max(0.5, b.d / 2 + 1.0 - inset);
       const dx = state.pos.x - b.cx, dz = state.pos.z - b.cz;
       if (Math.abs(dx) < hx && Math.abs(dz) < hz) {
         const px = hx - Math.abs(dx), pz = hz - Math.abs(dz);

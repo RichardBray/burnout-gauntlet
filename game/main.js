@@ -57,7 +57,7 @@ function getMusic() {
 export async function boot() {
   const params = parseHash();
   const shotMode = params.shot === '1' || params.shot === true;
-  const sceneId = params.scene || 'dusk-highway-chase';
+  const sceneId = params.scene || 'hud-overlay';
 
   // ---- display-chain switch --------------------------------------------
   // Two INDEPENDENT choices, both selectable at runtime from the URL hash so an A/B
@@ -650,7 +650,13 @@ export async function boot() {
   function tick(dt) {
     const ts = crash.active ? crash.timeScale : 1;
     const sdt = dt * ts;
-    if (cfg.onTick) cfg.onTick(ctx, sdt);
+    // SHOT MODE ONLY. Every `onTick` in scenes.js is screenshot rigging that PINS sim state so a
+    // still frame shows a chosen value: 'boost-blur' pins state.boost to 1, 'hud-overlay' pins it
+    // to 0.68. Run during play they overwrite the boost economy every tick, so a near miss or an
+    // oncoming earn visibly raised the bar and the next tick dragged it straight back to the
+    // pinned figure. Scene SETUP (place, hour, weather, camera) is unaffected — that runs from
+    // applyScene() and is what makes these usable as places at all.
+    if (shotMode && cfg.onTick) cfg.onTick(ctx, sdt);
 
     if (crash.active) crash.update(sdt);
     else physics.step(sdt);
@@ -1012,8 +1018,29 @@ export async function boot() {
   // translucent menu reads as a hang, and the menu has to be able to show a time-of-day
   // change taking effect on the live frame behind it.
   let paused = false;
+  // Set when the PAUSE silenced the soundtrack, so resume only restarts music that pause itself
+  // stopped. The pause menu carries its own transport (menu.js's soundtrack row), and a player
+  // who deliberately pauses the music from there must not have it forced back on at resume.
+  let musicPausedByPause = false;
   ctx.isPaused = () => paused;
-  ctx.setPaused = (v) => { paused = !!v; if (paused) for (const k in keys) keys[k] = false; };
+  ctx.setPaused = (v) => {
+    paused = !!v;
+    if (paused) for (const k in keys) keys[k] = false;
+    // SFX. The engine, wind and tyre voices are sustained oscillators: with no tick to drive
+    // them they do not fall silent, they hold the last frame's note indefinitely. setEnabled
+    // ramps audio.js's master to zero, which is the whole SFX bus.
+    audio.setEnabled(!paused);
+    // MUSIC. Its own context and its own gain, so it needs its own call.
+    if (paused) {
+      musicPausedByPause = music.current().playing;
+      if (musicPausedByPause) music.pause();
+    } else if (musicPausedByPause) {
+      musicPausedByPause = false;
+      // Unconditional: `current().playing` reads the element, which is still un-paused during
+      // stopEl()'s fade-out, so gating on it would skip the resume exactly when it is needed.
+      music.play();
+    }
+  };
 
   // ---- ONE SHADOW MAP PER FRAME ---------------------------------------------
   //

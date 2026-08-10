@@ -2103,6 +2103,10 @@ export function createAudio({ enabled = true, volume = 0.62, space = 'city' } = 
         samples: Object.keys(samples).length,
         rivals: rivals.size,
         sampleRate: ctx ? ctx.sampleRate : 0,
+        // The live master bus gain. `running` and `state` both stay true while the bus is
+        // ramped to silence by setEnabled(false), so neither can tell a muted mix from an
+        // audible one; this is the only observable that can, and the pause test reads it.
+        masterGain: master ? master.gain.value : 0,
       };
     },
   };

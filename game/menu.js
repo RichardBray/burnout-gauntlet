@@ -439,7 +439,7 @@ export function createMenu({ ctx, onStart } = {}) {
   // If the hash names a scene the picker does not offer, no chip is lit - which is honest.
   let curScene = (() => {
     const m = /(?:^|[#&])scene=([^&]+)/.exec(location.hash || '');
-    const id = m ? decodeURIComponent(m[1]) : 'dusk-highway-chase';
+    const id = m ? decodeURIComponent(m[1]) : 'hud-overlay';
     return SCENES[id] ? id : null;
   })();
 

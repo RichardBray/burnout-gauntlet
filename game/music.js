@@ -148,7 +148,9 @@ function writeStoredVolume(v) {
 export function createMusic() {
   // ---- state that exists from boot, with no audio machinery attached ---------
   let vol = readStoredVolume();
-  let index = 0;          // the track the playlist is ON
+  // Start somewhere random in the playlist so every load opens on a different
+  // track, then advance linearly from there as before.
+  let index = Math.floor(Math.random() * TRACKS.length);
   let wantPlaying = true; // intent: unlock() starts the soundtrack, matching Paradise
   let unlocked = false;
   let lastError = null;
@@ -288,7 +290,12 @@ export function createMusic() {
     play(i) {
       const target = typeof i === 'number' ? i : index;
       if (!unlocked) { index = ((target % TRACKS.length) + TRACKS.length) % TRACKS.length; wantPlaying = true; return; }
-      if (target === index && el && !el.paused) return; // already on it, do not restart
+      // Already on it and genuinely playing: do not restart. `wantPlaying` is part of the test
+      // because stopEl() fades for FADE_S before it pauses the element, so for ~380 ms after a
+      // pause `el.paused` is still false while the intent is already "stopped". Without that
+      // term a play() inside the fade window early-returns, leaves `wantPlaying` false, and
+      // stopEl's pending timer then pauses the track the caller just asked to resume.
+      if (target === index && el && !el.paused && wantPlaying) return;
       if (target === index) startEl(); else loadTrack(target, { autoplay: true });
     },
     pause() { if (!unlocked) { wantPlaying = false; return; } stopEl(); },
